@@ -3,20 +3,23 @@
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import delete, desc, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from fallinbrain.domain.memory import (
     CapturePolicy,
+    LinkRelation,
+    Location,
     Memory,
     MemoryContent,
+    MemoryLink,
     MemoryQuery,
     MemorySource,
     MemoryStatus,
     Project,
     Vault,
 )
-from fallinbrain.models import MemoryRow, ProjectRow, VaultRow
+from fallinbrain.models import MemoryLinkRow, MemoryRow, ProjectRow, VaultRow
 from fallinbrain.services.ports import NewMemory, Similar, SimilarQuery, Vector
 
 SEARCH_CONFIG = "english"
@@ -33,7 +36,10 @@ def _project(row: ProjectRow) -> Project:
 def _memory(row: MemoryRow) -> Memory:
     content = None
     if row.kind is not None and row.title is not None and row.body is not None:
-        content = MemoryContent(row.kind, row.title, row.body, tuple(row.tags or ()))
+        location = None
+        if row.location_system and row.location_locator:
+            location = Location(row.location_system, row.location_locator, row.location_url)
+        content = MemoryContent(row.kind, row.title, row.body, tuple(row.tags or ()), location)
     return Memory(
         id=row.id,
         vault_id=row.vault_id,
@@ -144,6 +150,10 @@ class SqlAlchemyMemoryRepository:
             statement = statement.where(MemoryRow.project_id == query.project_id)
         if query.kind is not None:
             statement = statement.where(MemoryRow.kind == query.kind)
+        if query.system is not None:
+            statement = statement.where(MemoryRow.location_system == query.system)
+        if query.tag is not None:
+            statement = statement.where(MemoryRow.tags.contains([query.tag]))
         if query.text:
             ts_query = func.websearch_to_tsquery(SEARCH_CONFIG, query.text)
             statement = statement.where(MemoryRow.search_vector.op("@@")(ts_query)).order_by(
@@ -169,6 +179,10 @@ class SqlAlchemyMemoryRepository:
             statement = statement.where(MemoryRow.project_id == query.project_id)
         if query.kind is not None:
             statement = statement.where(MemoryRow.kind == query.kind)
+        if query.system is not None:
+            statement = statement.where(MemoryRow.location_system == query.system)
+        if query.tag is not None:
+            statement = statement.where(MemoryRow.tags.contains([query.tag]))
         statement = statement.order_by(distance).limit(query.limit)
         return [
             Similar(_memory(row), 1 - float(dist)) for row, dist in self._session.execute(statement)
@@ -212,8 +226,27 @@ class SqlAlchemyMemoryRepository:
         self._session.refresh(row)
         return _memory(row)
 
+    def find_by_location(
+        self, vault_id: int, location: Location, statuses: tuple[MemoryStatus, ...]
+    ) -> Sequence[Memory]:
+        statement = (
+            select(MemoryRow)
+            .where(
+                MemoryRow.vault_id == vault_id,
+                MemoryRow.location_system == location.system,
+                MemoryRow.location_locator == location.locator,
+                MemoryRow.status.in_(statuses),
+            )
+            .order_by(desc(MemoryRow.updated_at))
+        )
+        return [_memory(row) for row in self._session.scalars(statement)]
+
     @staticmethod
     def _apply_content(row: MemoryRow, content: MemoryContent | None) -> None:
+        location = content.location if content else None
+        row.location_system = location.system if location else None
+        row.location_locator = location.locator if location else None
+        row.location_url = location.url if location else None
         if content is None:
             row.kind, row.title, row.body, row.tags, row.search_text = None, None, None, [], ""
             return
@@ -222,3 +255,71 @@ class SqlAlchemyMemoryRepository:
         row.body = content.body
         row.tags = list(content.tags)
         row.search_text = content.searchable_text()
+
+
+def _link(row: MemoryLinkRow) -> MemoryLink:
+    return MemoryLink(row.id, row.vault_id, row.from_id, row.to_id, row.relation, row.created_at)
+
+
+class SqlAlchemyLinkRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def add(self, vault_id: int, from_id: UUID, to_id: UUID, relation: LinkRelation) -> MemoryLink:
+        row = MemoryLinkRow(vault_id=vault_id, from_id=from_id, to_id=to_id, relation=relation)
+        self._session.add(row)
+        self._session.flush()
+        self._session.refresh(row)
+        return _link(row)
+
+    def get(self, vault_id: int, link_id: UUID) -> MemoryLink | None:
+        row = self._session.scalar(
+            select(MemoryLinkRow).where(
+                MemoryLinkRow.vault_id == vault_id, MemoryLinkRow.id == link_id
+            )
+        )
+        return _link(row) if row else None
+
+    def find(self, from_id: UUID, to_id: UUID, relation: LinkRelation) -> MemoryLink | None:
+        row = self._session.scalar(
+            select(MemoryLinkRow).where(
+                MemoryLinkRow.from_id == from_id,
+                MemoryLinkRow.to_id == to_id,
+                MemoryLinkRow.relation == relation,
+            )
+        )
+        return _link(row) if row else None
+
+    def of(self, memory_ids: Sequence[UUID]) -> Sequence[MemoryLink]:
+        if not memory_ids:
+            return []
+        statement = (
+            select(MemoryLinkRow)
+            .where(or_(MemoryLinkRow.from_id.in_(memory_ids), MemoryLinkRow.to_id.in_(memory_ids)))
+            .order_by(MemoryLinkRow.created_at)
+        )
+        return [_link(row) for row in self._session.scalars(statement)]
+
+    def delete(self, link_id: UUID) -> None:
+        self._session.execute(delete(MemoryLinkRow).where(MemoryLinkRow.id == link_id))
+
+    def delete_for(self, memory_id: UUID) -> None:
+        self._session.execute(
+            delete(MemoryLinkRow).where(
+                or_(MemoryLinkRow.from_id == memory_id, MemoryLinkRow.to_id == memory_id)
+            )
+        )
+
+    def move(self, old_id: UUID, new_id: UUID) -> None:
+        for link in self.of([old_id]):
+            from_id = new_id if link.from_id == old_id else link.from_id
+            to_id = new_id if link.to_id == old_id else link.to_id
+            if from_id == to_id or self.find(from_id, to_id, link.relation):
+                self.delete(link.id)
+                continue
+            self._session.execute(
+                update(MemoryLinkRow)
+                .where(MemoryLinkRow.id == link.id)
+                .values(from_id=from_id, to_id=to_id)
+            )
+        self._session.flush()

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fallinbrain.core.errors import InvalidInputError
-from fallinbrain.domain.memory import MemoryContent, MemoryKind
+from fallinbrain.domain.memory import Location, MemoryContent, MemoryKind
 
 MAX_CANDIDATES = 8
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
@@ -19,12 +19,43 @@ class Candidate:
     title: str
     body: str
     tags: tuple[str, ...] = ()
+    location: Location | None = None
 
     def text(self) -> str:
-        return "\n".join([self.title, self.body, *self.tags])
+        location = [self.location.text()] if self.location else []
+        return "\n".join([self.title, self.body, *location, *self.tags])
 
     def to_json(self) -> dict[str, Any]:
-        return {"kind": self.kind, "title": self.title, "body": self.body, "tags": list(self.tags)}
+        data: dict[str, Any] = {
+            "kind": self.kind,
+            "title": self.title,
+            "body": self.body,
+            "tags": list(self.tags),
+        }
+        if self.location:
+            data["location"] = location_json(self.location)
+        return data
+
+
+def location_json(location: Location) -> dict[str, str]:
+    data = {"system": location.system, "locator": location.locator}
+    if location.url:
+        data["url"] = location.url
+    return data
+
+
+def _location(raw: object) -> Location | None:
+    """A location from JSON; raises for anything malformed."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise InvalidInputError("location must be an object")
+    system, locator, url = raw.get("system"), raw.get("locator"), raw.get("url")
+    if not (isinstance(system, str) and isinstance(locator, str)):
+        raise InvalidInputError("location needs system and locator")
+    if url is not None and not isinstance(url, str):
+        raise InvalidInputError("location url must be text")
+    return Location(system.strip().lower(), locator.strip(), url.strip() if url else None)
 
 
 def _candidate(raw: object) -> Candidate | None:
@@ -38,10 +69,15 @@ def _candidate(raw: object) -> Candidate | None:
     if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
         return None
     try:
-        content = MemoryContent(MemoryKind(kind), title.strip(), body.strip(), tuple(tags))
+        location = _location(raw.get("location"))
+        content = MemoryContent(
+            MemoryKind(kind), title.strip(), body.strip(), tuple(tags), location
+        )
     except (ValueError, InvalidInputError):
         return None
-    return Candidate(content.kind.value, content.title, content.body, content.tags)
+    return Candidate(
+        content.kind.value, content.title, content.body, content.tags, content.location
+    )
 
 
 def candidates_from(items: Sequence[object]) -> list[Candidate]:

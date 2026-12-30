@@ -24,9 +24,13 @@ def get_context(
     project: Annotated[str | None, Query(max_length=63)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_CONTEXT_LIMIT)] = DEFAULT_CONTEXT_LIMIT,
     max_chars: Annotated[int, Query(ge=500, le=40000)] = DEFAULT_CONTEXT_CHARS,
+    role: Annotated[
+        str | None, Query(max_length=63, description="Agent role whose playbook comes first")
+    ] = None,
 ) -> ContextOut:
     """The same briefing as the MCP ``get_context`` tool, rendered as labelled data."""
-    briefings = context.get_context(principal, ContextRequest(vault, project, git_remote, limit))
+    request = ContextRequest(vault, project, git_remote, limit, role)
+    briefings = context.get_context(principal, request)
     views = briefing_views(
         briefings, lambda key: project_keys(vaults.list_projects(principal, key))
     )

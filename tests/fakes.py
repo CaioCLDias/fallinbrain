@@ -14,8 +14,12 @@ from fallinbrain.domain.access import AuditEvent, Credential
 from fallinbrain.domain.memory import (
     EMBEDDING_DIMENSION,
     CapturePolicy,
+    LinkRelation,
+    Location,
     Memory,
     MemoryContent,
+    MemoryKind,
+    MemoryLink,
     MemoryQuery,
     MemoryStatus,
     Project,
@@ -103,9 +107,19 @@ def _similar_candidate(memory: Memory, vault_id: int, query: SimilarQuery) -> bo
         project_ok = query.project_id is None or memory.project_id == query.project_id
     else:
         project_ok = memory.project_id == query.project_id
+    return project_ok and _filters_match(memory, query.kind, query.system, query.tag)
+
+
+def _filters_match(
+    memory: Memory, kind: MemoryKind | None, system: str | None, tag: str | None
+) -> bool:
     content = memory.content
-    kind_ok = query.kind is None or (content is not None and content.kind == query.kind)
-    return project_ok and kind_ok
+    if kind is not None and (content is None or content.kind != kind):
+        return False
+    location = content.location if content else None
+    if system is not None and (location is None or location.system != system):
+        return False
+    return tag is None or (content is not None and tag in content.tags)
 
 
 class FakeMemoryRepository:
@@ -143,7 +157,7 @@ class FakeMemoryRepository:
             if query.project_id is not None and memory.project_id != query.project_id:
                 return False
             content = memory.content
-            if query.kind is not None and (content is None or content.kind != query.kind):
+            if not _filters_match(memory, query.kind, query.system, query.tag):
                 return False
             if query.text:
                 text = content.searchable_text().lower() if content else ""
@@ -177,6 +191,20 @@ class FakeMemoryRepository:
         else:
             self.embeddings.pop(memory.id, None)
         return updated
+
+    def find_by_location(
+        self, vault_id: int, location: Location, statuses: tuple[MemoryStatus, ...]
+    ) -> Sequence[Memory]:
+        def same(memory: Memory) -> bool:
+            found = memory.content.location if memory.content else None
+            return (
+                memory.vault_id == vault_id
+                and memory.status in statuses
+                and found is not None
+                and (found.system, found.locator) == (location.system, location.locator)
+            )
+
+        return sorted(filter(same, self.rows.values()), key=lambda m: m.updated_at, reverse=True)
 
     def similar(self, vault_id: int, query: SimilarQuery) -> Sequence[Similar]:
         hits = [
@@ -330,6 +358,50 @@ class FakeAuditTrail:
         self.events.append(event)
 
 
+class FakeLinkRepository:
+    def __init__(self, clock: FakeClock) -> None:
+        self.rows: dict[UUID, MemoryLink] = {}
+        self._clock = clock
+
+    def add(self, vault_id: int, from_id: UUID, to_id: UUID, relation: LinkRelation) -> MemoryLink:
+        link = MemoryLink(uuid4(), vault_id, from_id, to_id, relation, self._clock.now())
+        self.rows[link.id] = link
+        return link
+
+    def get(self, vault_id: int, link_id: UUID) -> MemoryLink | None:
+        link = self.rows.get(link_id)
+        return link if link and link.vault_id == vault_id else None
+
+    def find(self, from_id: UUID, to_id: UUID, relation: LinkRelation) -> MemoryLink | None:
+        return next(
+            (
+                link
+                for link in self.rows.values()
+                if (link.from_id, link.to_id, link.relation) == (from_id, to_id, relation)
+            ),
+            None,
+        )
+
+    def of(self, memory_ids: Sequence[UUID]) -> Sequence[MemoryLink]:
+        ids = set(memory_ids)
+        return [link for link in self.rows.values() if link.from_id in ids or link.to_id in ids]
+
+    def delete(self, link_id: UUID) -> None:
+        self.rows.pop(link_id, None)
+
+    def delete_for(self, memory_id: UUID) -> None:
+        for link in self.of([memory_id]):
+            self.delete(link.id)
+
+    def move(self, old_id: UUID, new_id: UUID) -> None:
+        for link in self.of([old_id]):
+            from_id = new_id if link.from_id == old_id else link.from_id
+            to_id = new_id if link.to_id == old_id else link.to_id
+            self.delete(link.id)
+            if from_id != to_id and not self.find(from_id, to_id, link.relation):
+                self.rows[link.id] = replace(link, from_id=from_id, to_id=to_id)
+
+
 @dataclass
 class FakeStore:
     """Every fake repository, sharing one clock, plus a :class:`Repositories` view."""
@@ -341,6 +413,7 @@ class FakeStore:
     projects: FakeProjectRepository = field(default_factory=FakeProjectRepository)
     memories: FakeMemoryRepository = field(init=False)
     credentials: FakeCredentialRepository = field(init=False)
+    links: FakeLinkRepository = field(init=False)
     oauth: FakeOAuthRepository = field(default_factory=FakeOAuthRepository)
     embedder: "FakeEmbedder | None" = None
     """Off by default; dedupe and hybrid-search tests switch it on."""
@@ -349,6 +422,7 @@ class FakeStore:
     def __post_init__(self) -> None:
         self.memories = FakeMemoryRepository(self.clock)
         self.credentials = FakeCredentialRepository(self.clock)
+        self.links = FakeLinkRepository(self.clock)
 
     def repositories(self) -> Repositories:
         return Repositories(
@@ -359,6 +433,7 @@ class FakeStore:
             audit=self.audit,
             tx=self.tx,
             oauth=self.oauth,
+            links=self.links,
             embedder=self.embedder,
             dedupe=self.dedupe,
         )

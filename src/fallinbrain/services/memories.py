@@ -16,6 +16,7 @@ from fallinbrain.core.errors import (
 from fallinbrain.domain.access import AuditAction, AuditEvent, Principal, VaultAction
 from fallinbrain.domain.memory import (
     CapturePolicy,
+    Location,
     Memory,
     MemoryContent,
     MemoryKind,
@@ -29,6 +30,7 @@ from fallinbrain.services.ports import (
     AuditTrail,
     Clock,
     Embedder,
+    LinkRepository,
     MemoryRepository,
     NewMemory,
     ProjectRepository,
@@ -79,11 +81,13 @@ class SaveResult:
 
 
 def embedding_text(content: MemoryContent) -> str:
-    return f"{content.title}\n{content.body}"
+    location = f"\n{content.location.system} {content.location.locator}" if content.location else ""
+    return f"{content.title}\n{content.body}{location}"
 
 
 def _words(content: MemoryContent) -> set[str]:
-    return set(re.findall(r"\w+", f"{content.title} {content.body}".casefold()))
+    location = content.location.text() if content.location else ""
+    return set(re.findall(r"\w+", f"{content.title} {content.body} {location}".casefold()))
 
 
 def adds_nothing(new: MemoryContent, old: MemoryContent | None) -> bool:
@@ -110,6 +114,8 @@ class MemoryChanges:
     title: str | None = None
     body: str | None = None
     tags: Sequence[str] | None = None
+    location: Location | None = None
+    """Replaces the location. A memory whose kind changes away from source loses it."""
     project_key: str | None = None
     clear_project: bool = False
 
@@ -119,6 +125,8 @@ class SearchRequest:
     text: str | None = None
     project_key: str | None = None
     kind: MemoryKind | None = None
+    system: str | None = None
+    tag: str | None = None
     statuses: tuple[MemoryStatus, ...] = (MemoryStatus.ACTIVE,)
     limit: int = 20
     offset: int = 0
@@ -133,6 +141,7 @@ class MemoryDependencies:
     audit: AuditTrail
     clock: Clock
     tx: Transaction
+    links: LinkRepository
     embedder: Embedder | None = None
     dedupe: DedupePolicy = field(default_factory=DedupePolicy)
 
@@ -157,7 +166,8 @@ class MemoryService:
         saves at vault level. With embeddings on, the closest memory of the same project
         decides: a near-identical one that already holds every word is returned instead of a
         copy, and a very similar one of the same kind is superseded by the new memory (in
-        review vaults, once accepted). See :class:`DedupePolicy`.
+        review vaults, once accepted). See :class:`DedupePolicy`. A source memory is matched
+        by its location instead: the same system and locator in the vault is the same source.
         """
         vault = self._access.resolve(principal, vault_key, VaultAction.WRITE)
         if project_key is None and git_remote:
@@ -166,7 +176,11 @@ class MemoryService:
             project_id = self._project_id(vault, project_key)
         self._gate(principal, vault, content)
         vector = self._embed(content)
-        closest = self._closest(vault, project_id, vector)
+        closest = (
+            self._same_location(vault, content.location)
+            if content.location
+            else self._closest(vault, project_id, vector)
+        )
         if (
             closest
             and closest.similarity >= self._deps.dedupe.duplicate
@@ -192,7 +206,7 @@ class MemoryService:
         )
         self._record(principal, AuditAction.WRITE, vault, memory.id)
         if replaced and status is MemoryStatus.ACTIVE:
-            self._supersede(principal, vault, replaced.id)
+            self._supersede(principal, vault, replaced.id, memory.id)
         self._deps.tx.commit()
         if replaced:
             return SaveResult(memory, SaveOutcome.SUPERSEDED, replaced)
@@ -213,6 +227,8 @@ class MemoryService:
             text=request.text.strip() if request.text and request.text.strip() else None,
             project_id=self._project_id(vault, request.project_key),
             kind=request.kind,
+            system=request.system,
+            tag=request.tag,
             statuses=request.statuses or (MemoryStatus.ACTIVE,),
             limit=max(1, min(request.limit, MAX_PAGE_SIZE)),
             offset=max(0, request.offset),
@@ -230,11 +246,13 @@ class MemoryService:
         if memory.content is None or memory.status is MemoryStatus.FORGOTTEN:
             raise MemoryForgottenError("A forgotten memory cannot be changed.")
         current = memory.content
+        kind = changes.kind or current.kind
         content = MemoryContent(
-            kind=changes.kind or current.kind,
+            kind=kind,
             title=changes.title if changes.title is not None else current.title,
             body=changes.body if changes.body is not None else current.body,
             tags=tuple(changes.tags) if changes.tags is not None else current.tags,
+            location=(changes.location or current.location) if kind is MemoryKind.SOURCE else None,
         )
         project_id = memory.project_id
         if changes.clear_project:
@@ -268,7 +286,7 @@ class MemoryService:
         if memory.supersedes_id:
             older = self._deps.memories.get(vault.id, memory.supersedes_id)
             if older and older.status is MemoryStatus.ACTIVE:
-                self._supersede(principal, vault, older.id)
+                self._supersede(principal, vault, older.id, memory.id)
         self._deps.tx.commit()
         return accepted
 
@@ -285,6 +303,7 @@ class MemoryService:
             status=MemoryStatus.FORGOTTEN,
             embedding=None,
         )
+        self._deps.links.delete_for(memory.id)
         self._record(principal, AuditAction.FORGET, vault, memory.id)
         self._deps.tx.commit()
         return forgotten
@@ -310,6 +329,12 @@ class MemoryService:
         found = self._deps.memories.similar(vault.id, query)
         return found[0] if found else None
 
+    def _same_location(self, vault: Vault, location: Location) -> Similar | None:
+        """The source already pointing there, as if it were a perfect vector match."""
+        statuses = (MemoryStatus.ACTIVE, MemoryStatus.PENDING_REVIEW)
+        found = self._deps.memories.find_by_location(vault.id, location, statuses)
+        return Similar(found[0], 1.0) if found else None
+
     def _replaceable(self, closest: Similar | None, content: MemoryContent) -> Memory | None:
         """An active memory of the same kind close enough to be an older version."""
         if closest is None or closest.similarity < self._deps.dedupe.supersede:
@@ -319,8 +344,12 @@ class MemoryService:
             return None
         return older if older.content.kind is content.kind else None
 
-    def _supersede(self, principal: Principal, vault: Vault, memory_id: UUID) -> None:
+    def _supersede(
+        self, principal: Principal, vault: Vault, memory_id: UUID, replacement_id: UUID
+    ) -> None:
+        """Retire ``memory_id``; its links now belong to the memory that replaces it."""
         self._deps.memories.set_status(memory_id, MemoryStatus.SUPERSEDED)
+        self._deps.links.move(memory_id, replacement_id)
         self._record(principal, AuditAction.UPDATE, vault, memory_id)
 
     def _hybrid_search(self, vault: Vault, query: MemoryQuery) -> Sequence[Memory]:
@@ -337,6 +366,8 @@ class MemoryService:
                 project_id=query.project_id,
                 any_project=True,
                 kind=query.kind,
+                system=query.system,
+                tag=query.tag,
                 min_similarity=VECTOR_MIN_SIMILARITY,
                 limit=window,
             ),

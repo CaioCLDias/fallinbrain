@@ -8,9 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from fallinbrain.domain.access import Credential
 from fallinbrain.domain.memory import (
     MAX_BODY_LENGTH,
+    MAX_LOCATOR_LENGTH,
     MAX_TAGS,
     MAX_TITLE_LENGTH,
+    MAX_URL_LENGTH,
     CapturePolicy,
+    LinkRelation,
+    Location,
     Memory,
     MemoryKind,
     MemoryStatus,
@@ -18,6 +22,7 @@ from fallinbrain.domain.memory import (
     Vault,
 )
 from fallinbrain.services.memories import SaveOutcome
+from fallinbrain.services.sources import LinkedMemory, SourceHit
 
 
 class StrictModel(BaseModel):
@@ -79,11 +84,41 @@ class SourceIn(StrictModel):
     captured_at: datetime | None = None
 
 
+class LocationIn(StrictModel):
+    system: str = Field(
+        min_length=1, max_length=40, description="postgres, slack, kanban, datadog, sheet..."
+    )
+    locator: str = Field(
+        min_length=1,
+        max_length=MAX_LOCATOR_LENGTH,
+        description="Where inside it: schema.table.column, channel and thread, log query...",
+    )
+    url: str | None = Field(default=None, max_length=MAX_URL_LENGTH)
+
+    def to_domain(self) -> Location:
+        return Location(self.system, self.locator, self.url)
+
+
+class LocationOut(BaseModel):
+    system: str
+    locator: str
+    url: str | None
+
+    @classmethod
+    def of(cls, location: Location | None) -> "LocationOut | None":
+        if location is None:
+            return None
+        return cls(system=location.system, locator=location.locator, url=location.url)
+
+
 class MemoryCreate(StrictModel):
     kind: MemoryKind
     title: str = Field(min_length=1, max_length=MAX_TITLE_LENGTH)
     body: str = Field(min_length=1, max_length=MAX_BODY_LENGTH)
     tags: list[str] = Field(default_factory=list, max_length=MAX_TAGS)
+    location: LocationIn | None = Field(
+        default=None, description="Required for kind `source`, refused for the other kinds"
+    )
     project: str | None = Field(default=None, max_length=63)
     git_remote: str | None = Field(
         default=None,
@@ -98,6 +133,7 @@ class MemoryUpdate(StrictModel):
     title: str | None = Field(default=None, min_length=1, max_length=MAX_TITLE_LENGTH)
     body: str | None = Field(default=None, min_length=1, max_length=MAX_BODY_LENGTH)
     tags: list[str] | None = Field(default=None, max_length=MAX_TAGS)
+    location: LocationIn | None = Field(default=None, description="New location of a source memory")
     project: str | None = Field(
         default=None,
         max_length=63,
@@ -119,6 +155,7 @@ class MemoryOut(BaseModel):
     title: str | None
     body: str | None
     tags: list[str]
+    location: LocationOut | None = None
     source: SourceOut
     supersedes: UUID | None = Field(default=None, description="The memory this one replaced")
     created_at: datetime
@@ -136,6 +173,7 @@ class MemoryOut(BaseModel):
             title=content.title if content else None,
             body=content.body if content else None,
             tags=list(content.tags) if content else [],
+            location=LocationOut.of(content.location if content else None),
             source=SourceOut(client=memory.source.client, captured_at=memory.source.captured_at),
             supersedes=memory.supersedes_id,
             created_at=memory.created_at,
@@ -150,6 +188,64 @@ class SavedMemoryOut(MemoryOut):
         "vaults)"
     )
     related: UUID | None = None
+
+
+# Source map
+
+
+class LinkCreate(StrictModel):
+    to: UUID = Field(description="The memory this one points to, in the same vault")
+    relation: LinkRelation = LinkRelation.RELATES_TO
+
+
+class LinkOut(BaseModel):
+    id: UUID
+    vault: str
+    from_id: UUID
+    to_id: UUID
+    relation: LinkRelation
+    created_at: datetime
+
+
+class LinkedMemoryOut(BaseModel):
+    link: LinkOut
+    direction: str = Field(description="outgoing (this memory -> other) or incoming")
+    memory: MemoryOut
+
+    @classmethod
+    def of(
+        cls, item: LinkedMemory, vault_key: str, project_keys: dict[int, str]
+    ) -> "LinkedMemoryOut":
+        link = item.link
+        return cls(
+            link=LinkOut(
+                id=link.id,
+                vault=vault_key,
+                from_id=link.from_id,
+                to_id=link.to_id,
+                relation=link.relation,
+                created_at=link.created_at,
+            ),
+            direction="outgoing" if item.outgoing else "incoming",
+            memory=MemoryOut.of(item.memory, vault_key, project_keys),
+        )
+
+
+class SourceHitOut(BaseModel):
+    source: MemoryOut
+    via: MemoryOut | None = Field(
+        default=None, description="The memory that matched and links to this source"
+    )
+    linked: list[LinkedMemoryOut]
+
+    @classmethod
+    def of(cls, hit: SourceHit, project_keys: dict[int, str]) -> "SourceHitOut":
+        key = hit.vault.key
+        return cls(
+            source=MemoryOut.of(hit.source, key, project_keys),
+            via=MemoryOut.of(hit.via, key, project_keys) if hit.via else None,
+            linked=[LinkedMemoryOut.of(item, key, project_keys) for item in hit.linked],
+        )
 
 
 # Credentials

@@ -17,7 +17,7 @@ from fallinbrain.client.queue import (
     pending_jobs,
     worker_lock,
 )
-from fallinbrain.domain.memory import MemoryStatus
+from fallinbrain.domain.memory import Location, MemoryStatus
 from tests import fake_secrets
 from tests.client.conftest import SERVER, ClientFactory, MemoryTokenStore
 from tests.conftest import TokenFactory
@@ -268,3 +268,62 @@ def test_duplicates_are_counted_not_sent_twice(
 
     assert (stats.sent, stats.duplicates) == (1, 1)
     assert len(store.memories.rows) == 1
+
+
+def test_source_candidates_reach_the_server_with_their_location(
+    deps: HookDeps,
+    tokens: MemoryTokenStore,
+    store: FakeStore,
+    client_factory: ClientFactory,
+    auth: TokenFactory,
+    tmp_path: Path,
+) -> None:
+    tokens.set(SERVER, "personal", _token(auth, "vault:personal:write"))
+    pointer = Candidate(
+        "source",
+        "Order states live in the orders table",
+        "Column status holds the order state.",
+        location=Location("postgres", "shop.orders.status"),
+    )
+    leaky = Candidate(
+        "source",
+        "Database",
+        "The main database.",
+        location=Location("postgres", fake_secrets.URL_WITH_PASSWORD),
+    )
+
+    assert capture(_payload(tmp_path), deps) == 1
+    stats = _worker(deps, FakeDistiller([pointer, leaky]), client_factory).run()
+
+    assert stats.sent == 1
+    [saved] = [m for m in store.memories.rows.values() if m.content]
+    assert saved.content is not None
+    assert saved.content.location == Location("postgres", "shop.orders.status")
+
+
+def test_session_start_sends_the_role(
+    deps: HookDeps,
+    tokens: MemoryTokenStore,
+    client: TestClient,
+    auth: TokenFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tokens.set(SERVER, "personal", _token(auth, "vault:personal:read"))
+    client.post(
+        "/v1/vaults/personal/memories",
+        json={
+            "kind": "howto",
+            "title": "Dev playbook",
+            "body": "Read the task card, then the linked sources, then the code.",
+            "tags": ["playbook:dev"],
+            "source": {"client": "test"},
+        },
+        headers=auth("vault:personal:write"),
+    )
+    monkeypatch.setenv("FALLINBRAIN_ROLE", "dev")
+
+    output = session_start({"cwd": str(tmp_path)}, deps)
+
+    assert output is not None
+    assert "Dev playbook" in output["hookSpecificOutput"]["additionalContext"]

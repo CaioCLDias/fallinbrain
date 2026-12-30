@@ -94,14 +94,17 @@ enforced by the services.
   denylist terms.
 - **Project**: vault, `key`, name, detection hints (normalised git remote, path globs).
 - **Memory**: vault, project (optional), `kind` (`fact` | `decision` | `solution` |
-  `preference` | `howto`), title, body (≤ ~1,500 chars), tags, `status`
+  `preference` | `howto` | `source`), title, body (≤ ~1,500 chars), tags, `status`
   (`active` | `pending_review` | `superseded` | `forgotten`), `supersedes_id`, source
   (client name, hashed session id, captured_at), embedding, timestamps.
 - **Source** (phase 6): a memory of kind `source` that says where something lives, with a
   structured locator: `system` (e.g. `postgres`, `slack`, `gchat`, `kanban`, `datadog`,
   `gcp-logging`, `sheet`), `locator` (`schema.table.column`, channel and thread, board and
   lane, log query, sheet and tab), optional `url`, plus the usual title, body (what it holds and
-  when to look there) and tags. No credentials, connection strings or copied data.
+  when to look there) and tags. No credentials, connection strings or copied data. The same
+  system and locator in a vault is the same source: saving it again dedupes or supersedes by
+  location, not by similarity. Locators pass the secret and denylist gate; URLs with a user
+  or password are refused.
 - **Link** (phase 6): a typed relation between two memories of the same vault (`relates_to`,
   `documented_in`, `discussed_in`, `implemented_by`), so a task, its thread, its table and its
   log query come back together.
@@ -141,7 +144,7 @@ enforced by the services.
 | `update_memory(vault, id, ...)` / `forget_memory(vault, id)` | Correct or remove |
 | `list_vaults()` / `list_projects(vault)` | What the token can see |
 | `where_is(topic, vault?, system?)` (phase 6) | The sources that answer a topic: system, locator, url and linked memories, so the agent knows which tool to open and where |
-| `link_memories(vault, from_id, to_id, relation)` (phase 6) | Connect a task, a decision, a thread and a table |
+| `link_memories(vault, from_id, to_id, relation)` / `unlink_memories(vault, link_id)` (phase 6) | Connect a task, a decision, a thread and a table, or undo it. Links follow a superseding memory and go when a memory is forgotten |
 
 Every tool only sees the vaults its credential is scoped to. Responses wrap memory in a
 clearly labelled block with its source, so the assistant treats it as data.
@@ -179,7 +182,7 @@ The docs must say so; the default policy for non-personal vaults is `review`.
 | 3. Organic client | `fallinbrain` CLI: setup, keychain tokens, project detection, `SessionStart` context, `PreCompact`/`SessionEnd` capture with local scrub + distill | A normal session loads context and leaves new memories without being asked |
 | 4. Smarter memory | pgvector + local embeddings, hybrid search, dedupe/supersede, review queue (`fallinbrain review`), `fallinbrain-admin reindex` | Duplicates merged; company vault captures wait for review |
 | 5. Go live | OAuth 2.1 for claude.ai connectors (DCR, PKCE, consent with a personal token, rotating refresh tokens), container image, k3s manifests, release workflow, deploy `brain.ccldias.com` (the offline queue shipped with phase 3) | Same brain used from Claude Code (two accounts), Codex/Gemini CLI and claude.ai |
-| 6. Source map | `source` memories with structured locators, links between memories, `where_is` and `link_memories` tools, hooks that capture discovered locations, role playbooks (`howto` memories per agent role) and per-role tokens; agent captures in work vaults go through the review queue | A support agent and a dev agent, each with its own token, find the right database table, Slack thread, Kanban card and log query for a task without being told, and the owner only reviews |
+| 6. Source map | `source` memories with structured locators, links between memories, `where_is`, `link_memories` and `unlink_memories` tools (and REST), the distiller proposing source memories, role playbooks (`howto` memories tagged `playbook:<role>`, loaded by `get_context(role)` or `FALLINBRAIN_ROLE`) and per-role tokens; agent captures in work vaults go through the review queue | A support agent and a dev agent, each with its own token, find the right database table, Slack thread, Kanban card and log query for a task without being told, and the owner only reviews |
 | 7. Own it | Small web UI (browse, edit, review, forget), Markdown/Obsidian export, encrypted off-VPS backups | Everything visible and recoverable without SQL |
 | 8. Importers | `fallinbrain import` for Markdown folders and Excel/CSV, distilled through the same scrub and gate; a catalog file (YAML or a sheet) imports `source` memories in bulk | A folder of notes and a spreadsheet become searchable memories, no raw files stored |
 | 9. Local mode | SQLite repository, stdio MCP server, `uvx fallinbrain` setup with no server | Someone uses it daily with no hosting at all |

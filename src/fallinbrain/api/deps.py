@@ -16,6 +16,7 @@ from fallinbrain.domain.access import Principal
 from fallinbrain.embeddings import get_embedder
 from fallinbrain.repositories.access import SqlAlchemyAuditTrail, SqlAlchemyCredentialRepository
 from fallinbrain.repositories.memory import (
+    SqlAlchemyLinkRepository,
     SqlAlchemyMemoryRepository,
     SqlAlchemyProjectRepository,
     SqlAlchemyVaultRepository,
@@ -29,6 +30,7 @@ from fallinbrain.services.ports import (
     AuditTrail,
     CredentialRepository,
     Embedder,
+    LinkRepository,
     MemoryRepository,
     OAuthRepository,
     ProjectRepository,
@@ -37,6 +39,7 @@ from fallinbrain.services.ports import (
     VaultRepository,
 )
 from fallinbrain.services.secret_scanner import RegexSecretScanner
+from fallinbrain.services.sources import SourceMapDependencies, SourceMapService
 from fallinbrain.services.vaults import VaultService
 
 bearer = HTTPBearer(auto_error=False, description="Personal access token (fb_...).")
@@ -53,6 +56,7 @@ class Repositories:
     audit: AuditTrail
     tx: Transaction
     oauth: OAuthRepository
+    links: LinkRepository
     embedder: Embedder | None = None
     """Process-wide, not per request, but carried here so tests can swap it."""
     dedupe: DedupePolicy = field(default_factory=DedupePolicy)
@@ -69,6 +73,7 @@ def sqlalchemy_repositories(
         audit=SqlAlchemyAuditTrail(session),
         tx=session,
         oauth=SqlAlchemyOAuthRepository(session),
+        links=SqlAlchemyLinkRepository(session),
         embedder=embedder,
         dedupe=dedupe or DedupePolicy(),
     )
@@ -117,8 +122,23 @@ def memory_service(repos: Repositories) -> MemoryService:
             audit=repos.audit,
             clock=_clock,
             tx=repos.tx,
+            links=repos.links,
             embedder=repos.embedder,
             dedupe=repos.dedupe,
+        )
+    )
+
+
+def source_map_service(repos: Repositories) -> SourceMapService:
+    return SourceMapService(
+        SourceMapDependencies(
+            vaults=repos.vaults,
+            memories=repos.memories,
+            links=repos.links,
+            audit=repos.audit,
+            clock=_clock,
+            tx=repos.tx,
+            memory_service=memory_service(repos),
         )
     )
 
@@ -167,6 +187,10 @@ def get_context_service(repos: RepositoriesDep) -> ContextService:
     return context_service(repos)
 
 
+def get_source_map_service(repos: RepositoriesDep) -> SourceMapService:
+    return source_map_service(repos)
+
+
 def get_principal(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     access: Annotated[AccessService, Depends(get_access_service)],
@@ -179,3 +203,4 @@ AccessServiceDep = Annotated[AccessService, Depends(get_access_service)]
 VaultServiceDep = Annotated[VaultService, Depends(get_vault_service)]
 MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]
 ContextServiceDep = Annotated[ContextService, Depends(get_context_service)]
+SourceMapServiceDep = Annotated[SourceMapService, Depends(get_source_map_service)]

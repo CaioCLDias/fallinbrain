@@ -5,6 +5,7 @@ from datetime import datetime
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    CheckConstraint,
     Computed,
     DateTime,
     ForeignKey,
@@ -19,7 +20,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from fallinbrain.domain.memory import (
     EMBEDDING_DIMENSION,
+    MAX_LOCATOR_LENGTH,
+    MAX_URL_LENGTH,
     CapturePolicy,
+    LinkRelation,
     MemoryKind,
     MemoryStatus,
 )
@@ -62,6 +66,11 @@ class MemoryRow(TimestampMixin, Base):
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
+        Index("ix_memories_vault_location", "vault_id", "location_system", "location_locator"),
+        CheckConstraint(
+            "(kind = 'source') = (location_system IS NOT NULL AND location_locator IS NOT NULL)",
+            name="location_only_on_sources",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -75,6 +84,10 @@ class MemoryRow(TimestampMixin, Base):
     tags: Mapped[list[str]] = mapped_column(
         ARRAY(String(50)), server_default=text("'{}'::varchar[]")
     )
+    # Set only on source memories: where the thing lives in another system.
+    location_system: Mapped[str | None] = mapped_column(String(40))
+    location_locator: Mapped[str | None] = mapped_column(String(MAX_LOCATOR_LENGTH))
+    location_url: Mapped[str | None] = mapped_column(String(MAX_URL_LENGTH))
     status: Mapped[MemoryStatus] = mapped_column(str_enum(MemoryStatus, "memory_status"))
     supersedes_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("memories.id", ondelete="SET NULL")
@@ -90,3 +103,24 @@ class MemoryRow(TimestampMixin, Base):
     )
     # Normalised embedding of title and body (NULL when embeddings are off or forgotten).
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSION))
+
+
+class MemoryLinkRow(Base):
+    """A typed relation between two memories of the same vault."""
+
+    __tablename__ = "memory_links"
+    __table_args__ = (
+        UniqueConstraint("from_id", "to_id", "relation"),
+        CheckConstraint("from_id <> to_id", name="not_self"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    vault_id: Mapped[int] = mapped_column(ForeignKey("vaults.id", ondelete="RESTRICT"))
+    from_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("memories.id", ondelete="CASCADE"))
+    to_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("memories.id", ondelete="CASCADE"), index=True
+    )
+    relation: Mapped[LinkRelation] = mapped_column(str_enum(LinkRelation, "link_relation"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )

@@ -45,7 +45,13 @@ def save_memory(
     result = memories.save(
         principal,
         vault_key,
-        MemoryContent(body.kind, body.title, body.body, tuple(body.tags)),
+        MemoryContent(
+            body.kind,
+            body.title,
+            body.body,
+            tuple(body.tags),
+            body.location.to_domain() if body.location else None,
+        ),
         MemorySource(body.source.client, body.source.session_hash, body.source.captured_at),
         project_key=body.project,
         git_remote=body.git_remote,
@@ -69,6 +75,10 @@ def search_memories(
     q: Annotated[str | None, Query(max_length=500, description="Full-text query")] = None,
     project: Annotated[str | None, Query(max_length=63)] = None,
     kind: MemoryKind | None = None,
+    system: Annotated[
+        str | None, Query(max_length=40, description="Sources in this system")
+    ] = None,
+    tag: Annotated[str | None, Query(max_length=50)] = None,
     status_: Annotated[list[MemoryStatus] | None, Query(alias="status")] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -77,6 +87,8 @@ def search_memories(
         text=q,
         project_key=project,
         kind=kind,
+        system=system,
+        tag=tag,
         statuses=tuple(status_) if status_ else (MemoryStatus.ACTIVE,),
         limit=limit,
         offset=offset,
@@ -109,6 +121,7 @@ def update_memory(
         title=body.title,
         body=body.body,
         tags=body.tags,
+        location=body.location.to_domain() if body.location else None,
         project_key=body.project or None,
         clear_project=body.project == "",
     )

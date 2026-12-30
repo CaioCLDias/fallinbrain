@@ -60,3 +60,53 @@ def test_parse_candidates_drops_invalid_items_and_caps() -> None:
     assert len(parse_candidates(json.dumps([good] * 20))) == MAX_CANDIDATES
     assert parse_candidates("not json") == []
     assert parse_candidates('"a string"') == []
+
+
+def test_source_candidates_carry_a_location() -> None:
+    raw = [
+        {
+            "kind": "source",
+            "title": "Refund state",
+            "body": "Refunds are tracked in the refunds table.",
+            "location": {"system": " Postgres ", "locator": " shop.refunds.state "},
+        },
+        {"kind": "source", "title": "No place", "body": "Missing location."},
+        {"kind": "fact", "title": "Fact", "body": "Stray location.", "location": {"system": "x"}},
+        {"kind": "source", "title": "Bad", "body": "Not an object.", "location": "slack"},
+        {
+            "kind": "source",
+            "title": "Bad url",
+            "body": "Url is a number.",
+            "location": {"system": "x", "locator": "y", "url": 5},
+        },
+    ]
+
+    [candidate] = parse_candidates(json.dumps(raw))
+
+    assert candidate.location is not None
+    assert (candidate.location.system, candidate.location.locator) == (
+        "postgres",
+        "shop.refunds.state",
+    )
+    assert candidate.to_json()["location"] == {
+        "system": "postgres",
+        "locator": "shop.refunds.state",
+    }
+    assert "shop.refunds.state" in candidate.text()
+
+
+def test_locator_with_a_secret_is_not_clean() -> None:
+    raw = {
+        "kind": "source",
+        "title": "Database",
+        "body": "The main database.",
+        "location": {
+            "system": "postgres",
+            "locator": "main",
+            "url": "https://db.example.com/" + fake_secrets.GITHUB_TOKEN,
+        },
+    }
+
+    [candidate] = parse_candidates(json.dumps([raw]))
+
+    assert not is_clean(candidate, [])

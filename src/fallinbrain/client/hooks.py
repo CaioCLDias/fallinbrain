@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 CLIENT_NAME = "claude-code"
 CONTEXT_CHARS = 6000
 CONTEXT_TIMEOUT_SECONDS = 5.0
+ROLE_ENV = "FALLINBRAIN_ROLE"
+"""An agent role (support, dev...): the session starts with that role's playbook."""
 MIN_CONVERSATION_CHARS = 400
 CHUNK_CHARS = 60_000
 MAX_CHUNKS = 4
@@ -75,7 +77,8 @@ def session_start(payload: dict[str, Any], deps: HookDeps) -> dict[str, Any] | N
         log.info("session-start: no token for vault %s", target.vault)
         return None
     with deps.client_factory(server, token, timeout=CONTEXT_TIMEOUT_SECONDS) as client:
-        text, count = client.context(target.vault, target.git_remote, CONTEXT_CHARS)
+        role = os.environ.get(ROLE_ENV, "").strip() or None
+        text, count = client.context(target.vault, target.git_remote, CONTEXT_CHARS, role)
     log.info("session-start: %s memories from vault %s", count, target.vault)
     if count == 0:
         return None

@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx2
 
-from fallinbrain.client.candidates import Candidate
+from fallinbrain.client.candidates import Candidate, location_json
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
 CLIENT_ERROR = 400
@@ -73,10 +73,14 @@ class BrainClient:
         result: list[dict[str, Any]] = self._request("GET", "/v1/vaults")
         return result
 
-    def context(self, vault: str, git_remote: str | None, max_chars: int) -> tuple[str, int]:
+    def context(
+        self, vault: str, git_remote: str | None, max_chars: int, role: str | None = None
+    ) -> tuple[str, int]:
         params: dict[str, str | int] = {"vault": vault, "max_chars": max_chars}
         if git_remote:
             params["git_remote"] = git_remote
+        if role:
+            params["role"] = role
         result = self._request("GET", "/v1/context", params=params)
         return str(result["text"]), int(result["memories"])
 
@@ -94,6 +98,8 @@ class BrainClient:
                 "captured_at": source.captured_at,
             },
         }
+        if candidate.location:
+            body["location"] = location_json(candidate.location)
         if git_remote:
             body["git_remote"] = git_remote
         result: dict[str, Any] = self._request("POST", f"/v1/vaults/{vault}/memories", json=body)

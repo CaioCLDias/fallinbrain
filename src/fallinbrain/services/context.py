@@ -5,12 +5,25 @@ from dataclasses import dataclass
 
 from fallinbrain.core.errors import NotFoundError
 from fallinbrain.domain.access import Principal, VaultAction
-from fallinbrain.domain.memory import Memory, MemoryKind, Project, Vault, normalise_git_remote
+from fallinbrain.domain.memory import (
+    Memory,
+    MemoryKind,
+    Project,
+    Vault,
+    normalise_git_remote,
+    validate_key,
+)
 from fallinbrain.services.memories import MemoryService, SearchRequest
 from fallinbrain.services.ports import ProjectRepository, VaultRepository
 
 DEFAULT_CONTEXT_LIMIT = 15
 MAX_CONTEXT_LIMIT = 50
+PLAYBOOK_TAG_PREFIX = "playbook:"
+
+
+def playbook_tag(role: str) -> str:
+    """The tag that marks a howto memory as part of a role's playbook."""
+    return PLAYBOOK_TAG_PREFIX + validate_key(role, "role")
 
 
 @dataclass(frozen=True)
@@ -28,6 +41,8 @@ class ContextRequest:
     project_key: str | None = None
     git_remote: str | None = None
     limit: int = DEFAULT_CONTEXT_LIMIT
+    role: str | None = None
+    """An agent role (``support``, ``dev``...): its playbook comes first."""
 
 
 class ContextService:
@@ -49,9 +64,10 @@ class ContextService:
 
     def get_context(self, principal: Principal, request: ContextRequest) -> Sequence[Briefing]:
         limit = max(1, min(request.limit, MAX_CONTEXT_LIMIT))
+        tag = playbook_tag(request.role) if request.role else None
         targets = self._targets(principal, request)
         return [
-            Briefing(vault, project, self._memories_for(principal, vault, project, limit))
+            Briefing(vault, project, self._memories_for(principal, vault, project, limit, tag))
             for vault, project in targets
         ]
 
@@ -86,16 +102,29 @@ class ContextService:
         return chosen
 
     def _memories_for(
-        self, principal: Principal, vault: Vault, project: Project | None, limit: int
+        self,
+        principal: Principal,
+        vault: Vault,
+        project: Project | None,
+        limit: int,
+        playbook: str | None,
     ) -> Sequence[Memory]:
-        """Project memories first (most recent), then the vault's preferences."""
+        """The role's playbook, then project memories (most recent), then preferences."""
         selected: list[Memory] = []
-        if project is not None:
+        if playbook is not None:
             selected.extend(
                 self._memories.search(
-                    principal, vault.key, SearchRequest(project_key=project.key, limit=limit)
+                    principal,
+                    vault.key,
+                    SearchRequest(kind=MemoryKind.HOWTO, tag=playbook, limit=limit),
                 )
             )
+        if project is not None:
+            seen = {memory.id for memory in selected}
+            project_memories = self._memories.search(
+                principal, vault.key, SearchRequest(project_key=project.key, limit=limit)
+            )
+            selected.extend(memory for memory in project_memories if memory.id not in seen)
         preferences = self._memories.search(
             principal, vault.key, SearchRequest(kind=MemoryKind.PREFERENCE, limit=limit)
         )

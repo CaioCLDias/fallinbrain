@@ -35,8 +35,13 @@ the light client for each machine; `fallinbrain[server]` adds the server stack.
   memories directly; `review` holds them until someone with the `review` scope accepts them.
   A vault can carry denylisted terms (client names, internal hosts) that reject a write.
 - **Project:** a group of memories inside a vault, matched by its normalised git remotes.
-- **Memory:** a distilled note (`fact`, `decision`, `solution`, `preference`, `howto`) of at
-  most 1,500 characters. Forgetting one wipes its content for good.
+- **Memory:** a distilled note (`fact`, `decision`, `solution`, `preference`, `howto`,
+  `source`) of at most 1,500 characters. Forgetting one wipes its content for good.
+- **Source:** a memory that says where something lives in another system: a `system`
+  (`postgres`, `slack`, `kanban`, `datadog`, `sheet`...), a `locator` inside it
+  (`shop.orders.status`, `#support > thread`, a log query) and an optional `url`. The brain
+  keeps the pointer, never the data. **Links** tie memories together (`relates_to`,
+  `documented_in`, `discussed_in`, `implemented_by`).
 - **Token:** a personal access token (`fb_...`) with scopes: `admin` (manage vaults and
   tokens) and `vault:<key>:read`, `vault:<key>:write`, `vault:<key>:review`. Scopes do not
   imply each other, so a hook can hold a write-only token that cannot read the vault back.
@@ -109,6 +114,8 @@ reused refresh token revokes it automatically. Clients may only redirect to the 
 | `search_memory` | Hybrid search (full-text and vector similarity, fused by rank) over active memories, in one vault or all readable ones |
 | `save_memory` | Save one distilled note (rejected on secrets or denylisted terms; review vaults keep it pending). Says when the note was already stored or replaces an older one |
 | `update_memory` / `forget_memory` | Correct a memory, or wipe it for good |
+| `where_is` | Where to look for something: the sources that match the topic or are linked to memories that do, with their links |
+| `link_memories` / `unlink_memories` | Tie a task, a decision and its sources together, or undo it |
 | `list_vaults` / `list_projects` | What this token can see |
 
 Memories come back inside a `<fallinbrain-memories>` block labelled as data, never
@@ -163,9 +170,48 @@ path = "~/scratch"
 capture = false                 # load context here, never capture
 ```
 
+`FALLINBRAIN_ROLE=<role>` in an agent's environment makes SessionStart load that role's
+playbook first (see the source map section).
+
 A capture-only token (`vault:<key>:write`) is enough for the hooks to save; loading context
 needs `read` too. Company vaults should keep the `review` policy, so captured notes wait for
 approval before any session sees them.
+
+## Source map: where things live
+
+Agents should not have to rediscover where the data is. A source memory records the place
+once; every later session, assistant or agent finds it with `where_is` and opens that system
+with its own tools (a database MCP, Slack, the task board, the log viewer).
+
+```sh
+curl -X POST localhost:8000/v1/vaults/personal/memories -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{
+    "kind": "source", "title": "Order states live in the orders table",
+    "body": "Column status holds the order state; payment failures set it to failed.",
+    "location": {"system": "postgres", "locator": "shop.orders.status"},
+    "source": {"client": "curl"}}'
+curl "localhost:8000/v1/where?topic=payment%20failed" -H "Authorization: Bearer $TOKEN"
+```
+
+- Saving the same `system` and `locator` again in a vault updates that source (duplicate or
+  supersede) instead of adding another. Links move to the newer version and disappear when a
+  memory is forgotten.
+- Locators and URLs pass the same secret and denylist gate as everything else; a URL with a
+  user or password in it is refused.
+- `where_is` returns sources that match the topic, plus sources linked to matching memories
+  (a task `discussed_in` a Slack thread, `documented_in` a table).
+- The hooks' distiller proposes source memories when a session finds where something lives.
+- REST: `GET /v1/where`, `POST|GET /v1/vaults/{vault}/memories/{id}/links`,
+  `DELETE /v1/vaults/{vault}/links/{link_id}`, and `system` / `tag` filters on search.
+
+**Agents by role.** Give each agent its own token, scoped to the vaults its job needs, and a
+playbook: `howto` memories tagged `playbook:<role>` (for example `playbook:support`). An
+agent that passes `role` to `get_context` (or runs the hooks with `FALLINBRAIN_ROLE=support`)
+starts with its playbook. What agents save in company vaults waits in the review queue for
+the owner.
+
+Pointers to an employer's systems (table, channel or board names) are internal information:
+keep them in that employer's vault, with the `review` policy.
 
 ## Search, duplicates and review
 
@@ -180,6 +226,7 @@ On save, the closest memory of the same project decides what happens:
 |---|---|---|
 | `duplicate` | similarity ≥ `FALLINBRAIN_DEDUPE_DUPLICATE` and the new note adds no new word | nothing stored; REST answers `200` with the existing memory |
 | `superseded` | similarity ≥ `FALLINBRAIN_DEDUPE_SUPERSEDE`, same kind | new memory stored with `supersedes`; the old one becomes `superseded` (in review vaults, when the new one is accepted) |
+| (sources) | same `system` and `locator` in the vault, instead of similarity | as above: `duplicate` if nothing new, else `superseded` |
 | `created` | otherwise | new memory |
 
 Similarity alone cannot separate a copy from an update ("targets Python 3.11" and "3.12"
@@ -257,7 +304,7 @@ src/fallinbrain/
   repositories/  SQLAlchemy implementations of the ports
   models/        SQLAlchemy models
   migrations/    Alembic migrations (every model change ships with one)
-  domain/        plain types: vaults, memories, scopes
+  domain/        plain types: vaults, memories, locations, links, scopes
   core/          settings, database, tokens, domain errors
   embeddings/    local embedding adapter (fastembed)
   admin_cli.py   fallinbrain-admin: migrate, create-vault, issue-token, reindex, prune

@@ -9,9 +9,12 @@ from uuid import UUID
 from fallinbrain.domain.access import AuditEvent, Credential
 from fallinbrain.domain.memory import (
     CapturePolicy,
+    LinkRelation,
+    Location,
     Memory,
     MemoryContent,
     MemoryKind,
+    MemoryLink,
     MemoryQuery,
     MemorySource,
     MemoryStatus,
@@ -81,6 +84,8 @@ class SimilarQuery:
     project_id: int | None = None
     any_project: bool = False
     kind: MemoryKind | None = None
+    system: str | None = None
+    tag: str | None = None
     min_similarity: float = 0.0
     limit: int = 10
 
@@ -108,6 +113,28 @@ class MemoryRepository(Protocol):
     def set_status(self, memory_id: UUID, status: MemoryStatus) -> Memory: ...
     def without_embedding(self, limit: int) -> Sequence[Memory]: ...
     def set_embedding(self, memory_id: UUID, embedding: Vector) -> None: ...
+    def find_by_location(
+        self, vault_id: int, location: Location, statuses: tuple[MemoryStatus, ...]
+    ) -> Sequence[Memory]:
+        """Source memories pointing at the same system and locator (the url is ignored)."""
+        ...
+
+
+class LinkRepository(Protocol):
+    def add(
+        self, vault_id: int, from_id: UUID, to_id: UUID, relation: LinkRelation
+    ) -> MemoryLink: ...
+    def get(self, vault_id: int, link_id: UUID) -> MemoryLink | None: ...
+    def find(self, from_id: UUID, to_id: UUID, relation: LinkRelation) -> MemoryLink | None: ...
+    def of(self, memory_ids: Sequence[UUID]) -> Sequence[MemoryLink]:
+        """Every link that starts or ends at one of these memories."""
+        ...
+
+    def delete(self, link_id: UUID) -> None: ...
+    def delete_for(self, memory_id: UUID) -> None: ...
+    def move(self, old_id: UUID, new_id: UUID) -> None:
+        """Re-point links from ``old_id`` to ``new_id``; duplicates and self-links go."""
+        ...
 
 
 class Embedder(Protocol):

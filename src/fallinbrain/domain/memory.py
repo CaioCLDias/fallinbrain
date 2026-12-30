@@ -14,6 +14,10 @@ MAX_BODY_LENGTH = 1500
 MAX_TAGS = 20
 MAX_TAG_LENGTH = 50
 EMBEDDING_DIMENSION = 384  # BAAI/bge-small-en-v1.5
+SYSTEM_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+MAX_LOCATOR_LENGTH = 300
+MAX_URL_LENGTH = 500
+_URL_PATTERN = re.compile(r"^https?://[^\s/@]+(/\S*)?$", re.IGNORECASE)
 
 
 class CapturePolicy(StrEnum):
@@ -27,6 +31,8 @@ class MemoryKind(StrEnum):
     SOLUTION = "solution"
     PREFERENCE = "preference"
     HOWTO = "howto"
+    SOURCE = "source"
+    """Where something lives in another system; carries a :class:`Location`."""
 
 
 class MemoryStatus(StrEnum):
@@ -88,6 +94,50 @@ class MemorySource:
 
 
 @dataclass(frozen=True)
+class Location:
+    """A pointer into another system: never the data itself, never a credential.
+
+    ``system`` names the system (``postgres``, ``slack``, ``kanban``, ``datadog``...),
+    ``locator`` says where inside it (``billing.invoices.status``, ``#support > thread``,
+    ``service:checkout env:prod``) and ``url`` optionally links to it. A URL with a user or
+    password in it is refused: credentials never belong in a pointer.
+    """
+
+    system: str
+    locator: str
+    url: str | None = None
+
+    def __post_init__(self) -> None:
+        if not SYSTEM_PATTERN.fullmatch(self.system):
+            raise InvalidInputError(
+                "Invalid location system: use 1-40 lowercase letters, digits or hyphens."
+            )
+        if (
+            not self.locator.strip()
+            or len(self.locator) > MAX_LOCATOR_LENGTH
+            or "\n" in self.locator
+        ):
+            raise InvalidInputError(
+                f"Location locator must be one line of 1-{MAX_LOCATOR_LENGTH} characters."
+            )
+        if self.url is not None and (
+            len(self.url) > MAX_URL_LENGTH or not _URL_PATTERN.fullmatch(self.url)
+        ):
+            raise InvalidInputError(
+                f"Location url must be an http(s) link of at most {MAX_URL_LENGTH} characters, "
+                "without user or password."
+            )
+
+    def text(self) -> str:
+        return " ".join(part for part in (self.system, self.locator, self.url) if part)
+
+    def search_text(self) -> str:
+        """``text()`` plus the locator split into words: full-text search reads
+        ``shop.orders.status`` as one host-like token, so ``status`` alone would not match."""
+        return f"{self.text()} {' '.join(re.findall(r'[^\W_]+', self.locator))}"
+
+
+@dataclass(frozen=True)
 class MemoryContent:
     """The editable part of a memory, validated on construction."""
 
@@ -95,8 +145,13 @@ class MemoryContent:
     title: str
     body: str
     tags: tuple[str, ...] = ()
+    location: Location | None = None
 
     def __post_init__(self) -> None:
+        if self.kind is MemoryKind.SOURCE and self.location is None:
+            raise InvalidInputError("A source memory needs a location (system and locator).")
+        if self.kind is not MemoryKind.SOURCE and self.location is not None:
+            raise InvalidInputError("Only source memories carry a location.")
         if not self.title.strip() or len(self.title) > MAX_TITLE_LENGTH:
             raise InvalidInputError(f"Title must have 1-{MAX_TITLE_LENGTH} characters.")
         if not self.body.strip() or len(self.body) > MAX_BODY_LENGTH:
@@ -111,7 +166,8 @@ class MemoryContent:
             )
 
     def searchable_text(self) -> str:
-        return "\n".join([self.title, self.body, *self.tags])
+        location = [self.location.search_text()] if self.location else []
+        return "\n".join([self.title, self.body, *location, *self.tags])
 
 
 @dataclass(frozen=True)
@@ -134,6 +190,27 @@ class MemoryQuery:
     text: str | None = None
     project_id: int | None = None
     kind: MemoryKind | None = None
+    system: str | None = None
+    tag: str | None = None
     statuses: tuple[MemoryStatus, ...] = (MemoryStatus.ACTIVE,)
     limit: int = 20
     offset: int = 0
+
+
+class LinkRelation(StrEnum):
+    """How two memories of one vault relate. Read as ``from <relation> to``."""
+
+    RELATES_TO = "relates_to"
+    DOCUMENTED_IN = "documented_in"
+    DISCUSSED_IN = "discussed_in"
+    IMPLEMENTED_BY = "implemented_by"
+
+
+@dataclass(frozen=True)
+class MemoryLink:
+    id: UUID
+    vault_id: int
+    from_id: UUID
+    to_id: UUID
+    relation: LinkRelation
+    created_at: datetime
