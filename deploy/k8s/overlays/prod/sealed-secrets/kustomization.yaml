@@ -1,6 +1,6 @@
 # Sealed with the cluster's key by deploy/scripts/seal-secrets.sh (safe to commit).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-resources: []
-#  - postgres-secrets.yaml
-#  - api-secrets.yaml
+resources:
+  - postgres-secrets.yaml
+  - api-secrets.yaml

@@ -33,16 +33,20 @@ owner's explicit OK.
 1. DNS: `brain` → the VPS address, **Proxied**.
 2. SSL/TLS → Origin Server → **Create certificate** for `brain.ccldias.com` only (no wildcard:
    it would replace `ia-hml`'s certificate in Caddy). Keep the key for step 2.4 only.
-3. Security → WAF → rate limiting rule: host `brain.ccldias.com`, 120 requests per 10 seconds
-   per IP → block for 10 seconds.
+3. Security → Security rules → Create rule → Rate limiting rules. The free plan's form has no
+   Hostname field: use **Edit expression** with `(http.host eq "brain.ccldias.com")` and do not
+   switch back to the builder (it discards the expression). 120 requests per 10 seconds per IP
+   → block for 10 seconds. The free plan has a single rate limiting rule.
 4. Do **not** put Cloudflare Access in front of `/mcp`, `/token`, `/register`, `/revoke` or
    `/.well-known/*`: claude.ai's servers call them. `/oauth/consent` may be behind Access
    (owner's e-mail) as an extra lock.
 
 ### 2. VPS
 
-1. Backups folder: `sudo install -d -o 999 -g 999 -m 700 /opt/backups/fallinbrain`
-   (999 is the postgres user in the pgvector image).
+1. Backups folder: `sudo install -d -o 10010 -g 10010 -m 700 /opt/backups/fallinbrain`.
+   The backup job runs as uid 10010; check first that no host user or group has it
+   (`getent passwd 10010; getent group 10010` print nothing). Not 999: the pgvector image's
+   postgres uid can belong to another service on the host (on this VPS, Ollama).
 2. Secrets: `bash deploy/scripts/seal-secrets.sh /tmp/sealed-brain`, copy the two files into
    `deploy/k8s/overlays/prod/sealed-secrets/`, uncomment them in its `kustomization.yaml`,
    commit. Sealed files are safe in git.

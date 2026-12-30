@@ -1,4 +1,6 @@
 # Daily pg_dump to /opt/backups/fallinbrain on the node; keeps 14 days. Restore: docs/runbook.md.
+# Runs as uid 10010, which owns that folder and exists nowhere on the host: the image's postgres
+# uid (999) can belong to another service there, and that service must not read the dumps.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -24,8 +26,8 @@ spec:
           enableServiceLinks: false
           securityContext:
             runAsNonRoot: true
-            runAsUser: 999
-            runAsGroup: 999
+            runAsUser: 10010
+            runAsGroup: 10010
             seccompProfile:
               type: RuntimeDefault
           containers:
