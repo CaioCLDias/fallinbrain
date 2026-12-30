@@ -92,7 +92,10 @@ enforced by the services.
   (`active` | `pending_review` | `superseded` | `forgotten`), `supersedes_id`, source
   (client name, hashed session id, captured_at), embedding, timestamps.
 - **Credential**: hashed personal access token or OAuth client, scopes
-  (`vault:<key>:read|write`), last used, revoked.
+  (`admin`, `vault:<key>:read|write|review`), last used, revoked. Vault actions do not
+  imply each other: a capture-only hook token (`write`) cannot read the vault back, and only
+  `review` accepts memories waiting for review. `admin` manages vaults and credentials but
+  reads no memory by itself.
 - **AuditEvent**: who (credential), what (read/search/write/forget), which vault, when.
   Stores ids, never memory bodies.
 
@@ -134,7 +137,7 @@ clearly labelled block with its source, so the assistant treats it as data.
 | Secrets or client data in memory | Local scrub before sending, server reject gate, per-vault denylist, review policy for company vaults, no raw transcripts ever |
 | Mixing employers | Vault-scoped credentials; cross-vault reads need a token that has both scopes |
 | Memory poisoning / prompt injection via stored notes | Memory returned as labelled data; source recorded; writes only from authenticated clients; review queue |
-| Stolen token | Short scopes, revocation, last-used tracking, rate limits, audit log |
+| Stolen token | Narrow scopes (write-only hook tokens), revocation, last-used tracking, rate limits, audit log |
 | Exposed service | OAuth 2.1 + PKCE for remote MCP clients, PATs for the CLI, admin UI with argon2 + TOTP, CORS locked, behind Caddy/Cloudflare |
 | Data loss | Daily encrypted Postgres backup, Markdown export |
 

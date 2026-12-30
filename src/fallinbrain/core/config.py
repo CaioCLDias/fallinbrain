@@ -13,6 +13,7 @@ class Settings(BaseSettings):
 
     environment: Literal["development", "test", "production"] = "development"
     log_level: str = "INFO"
+    database_url: str = "postgresql+psycopg://fallinbrain:fallinbrain@localhost:5432/fallinbrain"
 
 
 @lru_cache

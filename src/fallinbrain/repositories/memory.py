@@ -1,0 +1,171 @@
+"""SQLAlchemy repositories for vaults, projects and memories."""
+
+from collections.abc import Sequence
+from uuid import UUID
+
+from sqlalchemy import desc, func, select
+from sqlalchemy.orm import Session
+
+from fallinbrain.domain.memory import (
+    CapturePolicy,
+    Memory,
+    MemoryContent,
+    MemoryQuery,
+    MemorySource,
+    MemoryStatus,
+    Project,
+    Vault,
+)
+from fallinbrain.models import MemoryRow, ProjectRow, VaultRow
+from fallinbrain.services.ports import NewMemory
+
+SEARCH_CONFIG = "english"
+
+
+def _vault(row: VaultRow) -> Vault:
+    return Vault(row.id, row.key, row.name, row.policy, tuple(row.denylist or ()))
+
+
+def _project(row: ProjectRow) -> Project:
+    return Project(row.id, row.vault_id, row.key, row.name, tuple(row.git_remotes or ()))
+
+
+def _memory(row: MemoryRow) -> Memory:
+    content = None
+    if row.kind is not None and row.title is not None and row.body is not None:
+        content = MemoryContent(row.kind, row.title, row.body, tuple(row.tags or ()))
+    return Memory(
+        id=row.id,
+        vault_id=row.vault_id,
+        project_id=row.project_id,
+        content=content,
+        status=row.status,
+        source=MemorySource(row.source_client, row.source_session_hash, row.captured_at),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        supersedes_id=row.supersedes_id,
+    )
+
+
+class SqlAlchemyVaultRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def list(self, keys: frozenset[str] | None = None) -> Sequence[Vault]:
+        statement = select(VaultRow).order_by(VaultRow.key)
+        if keys is not None:
+            statement = statement.where(VaultRow.key.in_(keys))
+        return [_vault(row) for row in self._session.scalars(statement)]
+
+    def get_by_key(self, key: str) -> Vault | None:
+        row = self._session.scalar(select(VaultRow).where(VaultRow.key == key))
+        return _vault(row) if row else None
+
+    def add(self, key: str, name: str, policy: CapturePolicy, denylist: tuple[str, ...]) -> Vault:
+        row = VaultRow(key=key, name=name, policy=policy, denylist=list(denylist))
+        self._session.add(row)
+        self._session.flush()
+        return _vault(row)
+
+    def update(
+        self, vault_id: int, name: str, policy: CapturePolicy, denylist: tuple[str, ...]
+    ) -> Vault:
+        row = self._session.get_one(VaultRow, vault_id)
+        row.name, row.policy, row.denylist = name, policy, list(denylist)
+        self._session.flush()
+        return _vault(row)
+
+
+class SqlAlchemyProjectRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def list(self, vault_id: int) -> Sequence[Project]:
+        statement = (
+            select(ProjectRow).where(ProjectRow.vault_id == vault_id).order_by(ProjectRow.key)
+        )
+        return [_project(row) for row in self._session.scalars(statement)]
+
+    def get_by_key(self, vault_id: int, key: str) -> Project | None:
+        row = self._session.scalar(
+            select(ProjectRow).where(ProjectRow.vault_id == vault_id, ProjectRow.key == key)
+        )
+        return _project(row) if row else None
+
+    def add(self, vault_id: int, key: str, name: str, git_remotes: tuple[str, ...]) -> Project:
+        row = ProjectRow(vault_id=vault_id, key=key, name=name, git_remotes=list(git_remotes))
+        self._session.add(row)
+        self._session.flush()
+        return _project(row)
+
+
+class SqlAlchemyMemoryRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def add(self, memory: NewMemory) -> Memory:
+        row = MemoryRow(
+            vault_id=memory.vault_id,
+            project_id=memory.project_id,
+            status=memory.status,
+            source_client=memory.source.client,
+            source_session_hash=memory.source.session_hash,
+            captured_at=memory.source.captured_at,
+        )
+        self._apply_content(row, memory.content)
+        self._session.add(row)
+        self._session.flush()
+        self._session.refresh(row)
+        return _memory(row)
+
+    def get(self, vault_id: int, memory_id: UUID) -> Memory | None:
+        row = self._session.scalar(
+            select(MemoryRow).where(MemoryRow.vault_id == vault_id, MemoryRow.id == memory_id)
+        )
+        return _memory(row) if row else None
+
+    def search(self, vault_id: int, query: MemoryQuery) -> Sequence[Memory]:
+        statement = select(MemoryRow).where(
+            MemoryRow.vault_id == vault_id, MemoryRow.status.in_(query.statuses)
+        )
+        if query.project_id is not None:
+            statement = statement.where(MemoryRow.project_id == query.project_id)
+        if query.kind is not None:
+            statement = statement.where(MemoryRow.kind == query.kind)
+        if query.text:
+            ts_query = func.websearch_to_tsquery(SEARCH_CONFIG, query.text)
+            statement = statement.where(MemoryRow.search_vector.op("@@")(ts_query)).order_by(
+                desc(func.ts_rank(MemoryRow.search_vector, ts_query)),
+                desc(MemoryRow.updated_at),
+            )
+        else:
+            statement = statement.order_by(desc(MemoryRow.updated_at))
+        statement = statement.limit(query.limit).offset(query.offset)
+        return [_memory(row) for row in self._session.scalars(statement)]
+
+    def update(
+        self,
+        memory: Memory,
+        *,
+        content: MemoryContent | None,
+        project_id: int | None,
+        status: MemoryStatus,
+    ) -> Memory:
+        row = self._session.get_one(MemoryRow, memory.id)
+        row.project_id = project_id
+        row.status = status
+        self._apply_content(row, content)
+        self._session.flush()
+        self._session.refresh(row)
+        return _memory(row)
+
+    @staticmethod
+    def _apply_content(row: MemoryRow, content: MemoryContent | None) -> None:
+        if content is None:
+            row.kind, row.title, row.body, row.tags, row.search_text = None, None, None, [], ""
+            return
+        row.kind = content.kind
+        row.title = content.title
+        row.body = content.body
+        row.tags = list(content.tags)
+        row.search_text = content.searchable_text()
