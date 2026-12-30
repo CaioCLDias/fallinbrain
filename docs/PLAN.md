@@ -37,12 +37,16 @@ two modes:
 7. **You own it.** A database you control, Markdown export, one command to back up or delete.
 8. **No server required.** Hosting is a choice, not a prerequisite: local mode must be a
    one-command install.
+9. **Point, don't copy.** Live data stays in the systems that own it (databases, chat, issue
+   trackers, logs, spreadsheets), reached through their own MCP servers and credentials. The
+   brain keeps the map: what lives where, under which name, and why it matters.
 
 ## 3. Non-goals
 
 - Not a chat app, a RAG over source code, or a document store.
 - No multi-tenant SaaS. One owner per brain (multiple devices, accounts and clients are fine).
 - No syncing of assistant histories or credentials.
+- Not a mirror of other systems: no rows, messages or log lines copied in, only pointers to them.
 
 ## 4. Architecture
 
@@ -93,6 +97,14 @@ enforced by the services.
   `preference` | `howto`), title, body (≤ ~1,500 chars), tags, `status`
   (`active` | `pending_review` | `superseded` | `forgotten`), `supersedes_id`, source
   (client name, hashed session id, captured_at), embedding, timestamps.
+- **Source** (phase 6): a memory of kind `source` that says where something lives, with a
+  structured locator: `system` (e.g. `postgres`, `slack`, `gchat`, `kanban`, `datadog`,
+  `gcp-logging`, `sheet`), `locator` (`schema.table.column`, channel and thread, board and
+  lane, log query, sheet and tab), optional `url`, plus the usual title, body (what it holds and
+  when to look there) and tags. No credentials, connection strings or copied data.
+- **Link** (phase 6): a typed relation between two memories of the same vault (`relates_to`,
+  `documented_in`, `discussed_in`, `implemented_by`), so a task, its thread, its table and its
+  log query come back together.
 - **Credential**: hashed personal access token or OAuth client, scopes
   (`admin`, `vault:<key>:read|write|review`), last used, revoked. Vault actions do not
   imply each other: a capture-only hook token (`write`) cannot read the vault back, and only
@@ -128,6 +140,8 @@ enforced by the services.
 | `save_memory(...)` | Explicit save (same gate and dedupe as the hooks) |
 | `update_memory(vault, id, ...)` / `forget_memory(vault, id)` | Correct or remove |
 | `list_vaults()` / `list_projects(vault)` | What the token can see |
+| `where_is(topic, vault?, system?)` (phase 6) | The sources that answer a topic: system, locator, url and linked memories, so the agent knows which tool to open and where |
+| `link_memories(vault, from_id, to_id, relation)` (phase 6) | Connect a task, a decision, a thread and a table |
 
 Every tool only sees the vaults its credential is scoped to. Responses wrap memory in a
 clearly labelled block with its source, so the assistant treats it as data.
@@ -165,10 +179,11 @@ The docs must say so; the default policy for non-personal vaults is `review`.
 | 3. Organic client | `fallinbrain` CLI: setup, keychain tokens, project detection, `SessionStart` context, `PreCompact`/`SessionEnd` capture with local scrub + distill | A normal session loads context and leaves new memories without being asked |
 | 4. Smarter memory | pgvector + local embeddings, hybrid search, dedupe/supersede, review queue (`fallinbrain review`), `fallinbrain-admin reindex` | Duplicates merged; company vault captures wait for review |
 | 5. Go live | OAuth 2.1 for claude.ai connectors (DCR, PKCE, consent with a personal token, rotating refresh tokens), container image, k3s manifests, release workflow, deploy `brain.ccldias.com` (the offline queue shipped with phase 3) | Same brain used from Claude Code (two accounts), Codex/Gemini CLI and claude.ai |
-| 6. Own it | Small web UI (browse, edit, review, forget), Markdown/Obsidian export, encrypted off-VPS backups | Everything visible and recoverable without SQL |
-| 7. Importers | `fallinbrain import` for Markdown folders and Excel/CSV, distilled through the same scrub and gate | A folder of notes and a spreadsheet become searchable memories, no raw files stored |
-| 8. Local mode | SQLite repository, stdio MCP server, `uvx fallinbrain` setup with no server | Someone uses it daily with no hosting at all |
-| 9. Share it | Install guide for both modes, compose quick start, examples for other MCP clients, portfolio case study | Someone else is running in under 15 minutes |
+| 6. Source map | `source` memories with structured locators, links between memories, `where_is` and `link_memories` tools, hooks that capture discovered locations, role playbooks (`howto` memories per agent role) and per-role tokens; agent captures in work vaults go through the review queue | A support agent and a dev agent, each with its own token, find the right database table, Slack thread, Kanban card and log query for a task without being told, and the owner only reviews |
+| 7. Own it | Small web UI (browse, edit, review, forget), Markdown/Obsidian export, encrypted off-VPS backups | Everything visible and recoverable without SQL |
+| 8. Importers | `fallinbrain import` for Markdown folders and Excel/CSV, distilled through the same scrub and gate; a catalog file (YAML or a sheet) imports `source` memories in bulk | A folder of notes and a spreadsheet become searchable memories, no raw files stored |
+| 9. Local mode | SQLite repository, stdio MCP server, `uvx fallinbrain` setup with no server | Someone uses it daily with no hosting at all |
+| 10. Share it | Install guide for both modes, compose quick start, examples for other MCP clients, portfolio case study | Someone else is running in under 15 minutes |
 
 ## 11. Decisions
 
@@ -192,3 +207,9 @@ Settled on 2026-12-30:
    for every machine and assistant). Local mode comes later so the project is useful to
    people who will not host anything. Both share the services layer; only the repository
    and transport differ.
+7. **Source map before UI** (added later on 2026-12-30): the brain's main job for the owner is to
+   let role agents (customer support, development) find where things live and act there, with
+   the owner as reviewer. So the source map comes right after go-live. Pointers to an
+   employer's systems (table, channel, board names) are internal information: they live in that
+   employer's vault with policy `review`, only in the deployment's database, never in this
+   repository.
