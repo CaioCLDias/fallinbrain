@@ -13,8 +13,7 @@ from uuid import UUID
 
 import anyio.to_thread
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.auth.provider import AccessToken
-from mcp.server.auth.settings import AuthSettings
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -26,15 +25,16 @@ from fallinbrain import __version__
 from fallinbrain.api.deps import (
     Repositories,
     RepositoriesFactory,
-    access_service,
     context_service,
     memory_service,
     vault_service,
 )
 from fallinbrain.core.config import Settings
-from fallinbrain.core.errors import DomainError, UnauthenticatedError
+from fallinbrain.core.errors import DomainError
 from fallinbrain.domain.access import Principal, VaultAction
 from fallinbrain.domain.memory import Memory, MemoryContent, MemoryKind, MemorySource
+from fallinbrain.domain.oauth import OAUTH_CLIENT_SCOPE
+from fallinbrain.mcp_server.oauth_provider import FallinbrainOAuthProvider
 from fallinbrain.mcp_server.rendering import (
     MemoryView,
     briefing_views,
@@ -67,26 +67,6 @@ WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world
 DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
 
 DEFAULT_CONTEXT_CHARS = 8000
-
-
-class TokenVerifier:
-    """Verifies fallinbrain personal access tokens for the MCP transport."""
-
-    def __init__(self, repositories: RepositoriesFactory) -> None:
-        self._repositories = repositories
-
-    async def verify_token(self, token: str) -> AccessToken | None:
-        return await anyio.to_thread.run_sync(self._verify, token)
-
-    def _verify(self, token: str) -> AccessToken | None:
-        with self._repositories() as repos:
-            try:
-                principal = access_service(repos).authenticate(token)
-            except UnauthenticatedError:
-                return None
-        return AccessToken(
-            token=token, client_id=str(principal.credential_id), scopes=sorted(principal.scopes)
-        )
 
 
 def current_principal() -> Principal:
@@ -145,14 +125,19 @@ def build_mcp_server(repositories: RepositoriesFactory, settings: Settings) -> M
         title="fallinbrain memory",
         version=__version__,
         instructions=INSTRUCTIONS,
-        token_verifier=TokenVerifier(repositories),
-        # Phase 2 accepts personal access tokens only. The issuer becomes this server's own
-        # OAuth 2.1 authorization server in the go-live phase.
-        # Personal access tokens are not audience-bound; TokenVerifier checks them itself.
+        # This server is its own OAuth 2.1 authorization server (for claude.ai and other
+        # remote clients) and still accepts personal access tokens as bearer tokens.
+        auth_server_provider=FallinbrainOAuthProvider(repositories, settings),
         auth=AuthSettings(
             issuer_url=origin,
             resource_server_url=f"{origin}/mcp",
-            validate_token_resource=False,
+            validate_token_resource=True,
+            # Vault scopes are never advertised: they would publish the vault names.
+            scopes_supported=[OAUTH_CLIENT_SCOPE],
+            client_registration_options=ClientRegistrationOptions(
+                enabled=True, default_scopes=[OAUTH_CLIENT_SCOPE]
+            ),
+            revocation_options=RevocationOptions(enabled=True),
         ),
         log_level=None,
     )

@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from fallinbrain import __version__
-from fallinbrain.api import health, v1
+from fallinbrain.api import health, oauth, v1
 from fallinbrain.api.deps import RepositoriesFactory, open_sqlalchemy_repositories
 from fallinbrain.api.errors import register_error_handlers
 from fallinbrain.core.config import Settings, get_settings
@@ -40,6 +40,7 @@ def create_app(
     register_error_handlers(app)
     app.include_router(health.router)
     app.include_router(v1.router)
+    app.include_router(oauth.router)
     # Mounted last: the MCP app serves /mcp and the OAuth protected-resource metadata.
     app.mount("/", mcp_http_app(mcp, settings))
     return app

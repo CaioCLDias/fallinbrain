@@ -83,8 +83,25 @@ claude mcp add --transport http fallinbrain http://localhost:8000/mcp \
 ```
 
 Other clients that speak Streamable HTTP (Codex CLI, Gemini CLI, Cursor...) need the same two
-things: the URL and an `Authorization: Bearer` header. claude.ai connectors need OAuth,
-which arrives with the go-live phase.
+things: the URL and an `Authorization: Bearer` header.
+
+### claude.ai and other OAuth clients
+
+The server is also its own OAuth 2.1 authorization server (dynamic client registration, PKCE,
+RFC 8707 resource binding), so clients that cannot send a header can connect too. In claude.ai:
+**Settings → Connectors → Add custom connector**, URL `https://<server>/mcp`, nothing else.
+
+1. claude.ai registers itself and opens the server's consent page.
+2. You paste one of your personal access tokens there. It proves you own the memory and is
+   never given to the client.
+3. You tick what the client may do (for example `personal: read, write`, but not your work
+   vault). Only scopes of the token you pasted are offered, and `admin` never is.
+4. The client gets a one-hour access token and a 30-day refresh token, rotated on every use.
+
+The approval is stored as a credential named `OAuth: <client>`: it appears in
+`GET /v1/credentials`, and revoking it ends every token issued under it. A replayed code or a
+reused refresh token revokes it automatically. Clients may only redirect to the hosts in
+`FALLINBRAIN_OAUTH_REDIRECT_HOSTS`, over HTTPS (plain HTTP only for loopback).
 
 | Tool | What it does |
 |---|---|
@@ -193,6 +210,28 @@ Configuration comes only from environment variables prefixed with `FALLINBRAIN_`
 | `FALLINBRAIN_EMBEDDING_CACHE_DIR` | temp folder | Where the model files are kept; set it to a volume in containers |
 | `FALLINBRAIN_DEDUPE_DUPLICATE` | `0.95` | Duplicate threshold (cosine similarity) |
 | `FALLINBRAIN_DEDUPE_SUPERSEDE` | `0.82` | Supersede threshold (cosine similarity) |
+| `FALLINBRAIN_OAUTH_REDIRECT_HOSTS` | `claude.ai,claude.com,localhost,127.0.0.1` | Hosts OAuth clients may redirect to |
+| `FALLINBRAIN_VERSION` | package version | Release reported by `/healthz` and `/readyz` (the image sets it) |
+
+## Running it in production
+
+One container image runs the REST API, the MCP endpoint and OAuth; it needs PostgreSQL with
+pgvector and no internet access (the embedding model is inside the image).
+
+```sh
+docker build -t fallinbrain .
+docker run --rm -e FALLINBRAIN_DATABASE_URL=... fallinbrain fallinbrain-admin migrate
+docker run -p 8000:8000 -e FALLINBRAIN_DATABASE_URL=... \
+  -e FALLINBRAIN_PUBLIC_URL=https://brain.example.com fallinbrain
+```
+
+The container runs as a non-root user and works with a read-only root filesystem (mount a
+writable `/tmp`). Put it behind TLS: OAuth requires an HTTPS public URL. `/healthz` is
+liveness, `/readyz` also checks the database. Run `fallinbrain-admin prune` daily to delete
+expired OAuth tokens.
+
+`deploy/` holds the reference deployment (k3s + Argo CD behind Caddy and Cloudflare, sealed
+secrets, daily backups) and [docs/runbook.md](docs/runbook.md) the steps to go live and operate it.
 
 ## Checks
 
@@ -221,8 +260,9 @@ src/fallinbrain/
   domain/        plain types: vaults, memories, scopes
   core/          settings, database, tokens, domain errors
   embeddings/    local embedding adapter (fastembed)
-  admin_cli.py   fallinbrain-admin: migrate, create-vault, issue-token, reindex
+  admin_cli.py   fallinbrain-admin: migrate, create-vault, issue-token, reindex, prune
   client/        the fallinbrain CLI: hooks, scrub, distillers, send queue (no server imports)
+deploy/          reference deployment: k8s manifests, Argo CD, Caddy, secret sealing
 tests/
   unit/  api/    fast tests over in-memory fakes
   client/        client tests, against the in-process API

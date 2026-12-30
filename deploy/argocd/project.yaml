@@ -1,0 +1,16 @@
+# Argo CD deploys this repository only into the fallinbrain namespace.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: fallinbrain
+  namespace: argocd
+spec:
+  description: fallinbrain memory service
+  sourceRepos:
+    - https://github.com/CaioCLDias/fallinbrain.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: fallinbrain
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace

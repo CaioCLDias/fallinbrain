@@ -1,0 +1,28 @@
+# Reference deployment: https://brain.ccldias.com (k3s + Argo CD behind the host's Caddy).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fallinbrain
+
+resources:
+  - ../../base
+  - sealed-secrets
+
+configMapGenerator:
+  - name: api-config
+    literals:
+      - FALLINBRAIN_PUBLIC_URL=https://brain.ccldias.com
+      - FALLINBRAIN_LOG_LEVEL=INFO
+
+patches:
+  - target:
+      kind: Ingress
+      name: fallinbrain
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: brain.ccldias.com
+
+# The release workflow updates this tag; Argo CD deploys whatever is committed here.
+images:
+  - name: ghcr.io/caiocldias/fallinbrain
+    newTag: v0.0.0 # release-tag

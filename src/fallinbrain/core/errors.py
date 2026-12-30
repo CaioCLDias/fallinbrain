@@ -81,3 +81,33 @@ class DenylistedTermError(DomainError):
 
     code = "denylisted_term"
     http_status = 422
+
+
+class OAuthError(DomainError):
+    """An OAuth request that cannot go on. ``code`` is the RFC 6749 error code."""
+
+    code = "invalid_request"
+    http_status = 400
+
+
+class InvalidRedirectUriError(OAuthError):
+    code = "invalid_redirect_uri"
+
+
+class InvalidGrantError(OAuthError):
+    """Unknown, expired, used or revoked code, refresh token or authorization request."""
+
+    code = "invalid_grant"
+
+
+class InvalidTargetError(OAuthError):
+    """The token was requested for a resource other than this server's MCP endpoint."""
+
+    code = "invalid_target"
+
+
+class AccessDeniedError(OAuthError):
+    """The owner could not be authenticated on the consent page, or chose nothing."""
+
+    code = "access_denied"
+    http_status = 403

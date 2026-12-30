@@ -22,7 +22,7 @@ def store() -> FakeStore:
     return store
 
 
-TEST_SETTINGS = Settings(environment="test", public_url="http://testserver")
+TEST_SETTINGS = Settings(environment="test", public_url="https://testserver")
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def app(store: FakeStore) -> FastAPI:
 
 @pytest.fixture
 def client(app: FastAPI) -> Iterator[TestClient]:
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url="https://testserver") as test_client:
         yield test_client
 
 

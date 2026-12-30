@@ -164,7 +164,7 @@ The docs must say so; the default policy for non-personal vaults is `review`.
 | 2. MCP | Streamable HTTP MCP endpoint with the tools above, PAT header auth | Claude Code (`claude mcp add --transport http`) reads and writes a vault |
 | 3. Organic client | `fallinbrain` CLI: setup, keychain tokens, project detection, `SessionStart` context, `PreCompact`/`SessionEnd` capture with local scrub + distill | A normal session loads context and leaves new memories without being asked |
 | 4. Smarter memory | pgvector + local embeddings, hybrid search, dedupe/supersede, review queue (`fallinbrain review`), `fallinbrain-admin reindex` | Duplicates merged; company vault captures wait for review |
-| 5. Go live | OAuth 2.1 for claude.ai connectors, deploy `brain.ccldias.com` (the offline queue shipped with phase 3) | Same brain used from Claude Code (two accounts), Codex/Gemini CLI and claude.ai |
+| 5. Go live | OAuth 2.1 for claude.ai connectors (DCR, PKCE, consent with a personal token, rotating refresh tokens), container image, k3s manifests, release workflow, deploy `brain.ccldias.com` (the offline queue shipped with phase 3) | Same brain used from Claude Code (two accounts), Codex/Gemini CLI and claude.ai |
 | 6. Own it | Small web UI (browse, edit, review, forget), Markdown/Obsidian export, encrypted off-VPS backups | Everything visible and recoverable without SQL |
 | 7. Importers | `fallinbrain import` for Markdown folders and Excel/CSV, distilled through the same scrub and gate | A folder of notes and a spreadsheet become searchable memories, no raw files stored |
 | 8. Local mode | SQLite repository, stdio MCP server, `uvx fallinbrain` setup with no server | Someone uses it daily with no hosting at all |

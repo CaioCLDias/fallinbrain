@@ -21,6 +21,7 @@ from fallinbrain.domain.memory import (
     Project,
     Vault,
 )
+from fallinbrain.domain.oauth import PendingAuthorization, StoredToken
 from fallinbrain.services.memories import DedupePolicy
 from fallinbrain.services.ports import NewMemory, Similar, SimilarQuery, Vector
 
@@ -232,6 +233,63 @@ class FakeEmbedder:
         return tuple(value / norm for value in counts)
 
 
+class FakeOAuthRepository:
+    def __init__(self) -> None:
+        self.clients: dict[str, dict[str, object]] = {}
+        self.pending: dict[str, PendingAuthorization] = {}
+        self.tokens: dict[str, StoredToken] = {}
+
+    def get_client(self, client_id: str) -> dict[str, object] | None:
+        return self.clients.get(client_id)
+
+    def add_client(self, client_id: str, info: dict[str, object]) -> None:
+        self.clients[client_id] = info
+
+    def count_clients(self) -> int:
+        return len(self.clients)
+
+    def add_pending(self, pending: PendingAuthorization) -> None:
+        self.pending[pending.request_hash] = pending
+
+    def get_pending(self, request_hash: str) -> PendingAuthorization | None:
+        return self.pending.get(request_hash)
+
+    def get_pending_by_code(self, code_hash: str) -> PendingAuthorization | None:
+        return next((p for p in self.pending.values() if p.code_hash == code_hash), None)
+
+    def save_pending(self, pending: PendingAuthorization) -> None:
+        self.pending[pending.request_hash] = pending
+
+    def mark_code_used(self, code_hash: str, at: datetime) -> bool:
+        pending = self.get_pending_by_code(code_hash)
+        if pending is None or pending.used_at is not None:
+            return False
+        self.pending[pending.request_hash] = replace(pending, used_at=at)
+        return True
+
+    def add_token(self, token: StoredToken) -> None:
+        self.tokens[token.token_hash] = token
+
+    def get_token(self, token_hash: str) -> StoredToken | None:
+        return self.tokens.get(token_hash)
+
+    def mark_rotated(self, token_hash: str, at: datetime) -> bool:
+        token = self.tokens.get(token_hash)
+        if token is None or token.rotated_at is not None:
+            return False
+        self.tokens[token_hash] = replace(token, rotated_at=at)
+        return True
+
+    def delete_expired(self, before: datetime) -> int:
+        tokens = [key for key, token in self.tokens.items() if token.expires_at < before]
+        requests = [key for key, item in self.pending.items() if item.expires_at < before]
+        for key in tokens:
+            del self.tokens[key]
+        for key in requests:
+            del self.pending[key]
+        return len(tokens) + len(requests)
+
+
 class FakeCredentialRepository:
     def __init__(self, clock: FakeClock) -> None:
         self.rows: dict[UUID, Credential] = {}
@@ -283,6 +341,7 @@ class FakeStore:
     projects: FakeProjectRepository = field(default_factory=FakeProjectRepository)
     memories: FakeMemoryRepository = field(init=False)
     credentials: FakeCredentialRepository = field(init=False)
+    oauth: FakeOAuthRepository = field(default_factory=FakeOAuthRepository)
     embedder: "FakeEmbedder | None" = None
     """Off by default; dedupe and hybrid-search tests switch it on."""
     dedupe: DedupePolicy = field(default_factory=DedupePolicy)
@@ -299,6 +358,7 @@ class FakeStore:
             credentials=self.credentials,
             audit=self.audit,
             tx=self.tx,
+            oauth=self.oauth,
             embedder=self.embedder,
             dedupe=self.dedupe,
         )

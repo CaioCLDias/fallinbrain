@@ -79,7 +79,7 @@ def db_client(session_factory: Callable[[], Session]) -> Iterator[TestClient]:
             yield sqlalchemy_repositories(session)
 
     app: FastAPI = create_app(
-        Settings(environment="test", public_url="http://testserver"), repositories
+        Settings(environment="test", public_url="https://testserver"), repositories
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="https://testserver") as client:
         yield client

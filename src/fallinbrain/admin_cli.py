@@ -12,7 +12,13 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 
-from fallinbrain.api.deps import access_service, sqlalchemy_repositories, vault_service
+from fallinbrain.api.deps import (
+    access_service,
+    oauth_service,
+    sqlalchemy_repositories,
+    vault_service,
+)
+from fallinbrain.core.config import get_settings
 from fallinbrain.core.database import get_session_factory
 from fallinbrain.core.errors import DomainError
 from fallinbrain.domain.memory import CapturePolicy
@@ -63,6 +69,12 @@ def _reindex(_args: argparse.Namespace) -> str:
     return f"Embedded {count} memories."
 
 
+def _prune(_args: argparse.Namespace) -> str:
+    with get_session_factory()() as session:
+        removed = oauth_service(sqlalchemy_repositories(session), get_settings()).prune()
+    return f"Removed {removed} expired OAuth tokens and requests."
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fallinbrain-admin", description=__doc__)
     commands = parser.add_subparsers(required=True)
@@ -91,6 +103,9 @@ def build_parser() -> argparse.ArgumentParser:
         "reindex", help="Embed memories that have no vector yet (after enabling embeddings)."
     )
     index.set_defaults(handler=_reindex)
+
+    prune = commands.add_parser("prune", help="Delete expired OAuth tokens and requests.")
+    prune.set_defaults(handler=_prune)
     return parser
 
 

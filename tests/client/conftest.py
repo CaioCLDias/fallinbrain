@@ -9,7 +9,7 @@ from fallinbrain.client.api import BrainClient
 from fallinbrain.client.config import ClientConfig, Paths, Route
 from fallinbrain.client.hooks import HookDeps
 
-SERVER = "http://testserver"
+SERVER = "https://testserver"
 REMOTE = "git@github.com:Owner/Brain.git"
 
 ClientFactory = Callable[..., BrainClient]

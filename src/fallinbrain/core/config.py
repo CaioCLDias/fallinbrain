@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://fallinbrain:fallinbrain@localhost:5432/fallinbrain"
     public_url: str = "http://localhost:8000"
     """Where clients reach this server, e.g. https://brain.example.com (no trailing slash)."""
+    version: str | None = None
+    """Release version reported by /healthz (the container image sets it)."""
+    oauth_redirect_hosts: str = "claude.ai,claude.com,localhost,127.0.0.1"
+    """Comma-separated hosts OAuth clients may redirect to (loopback may use plain HTTP)."""
     embeddings: Literal["fastembed", "none"] = "fastembed"
     """``none`` turns off vector search and dedupe (full-text search only)."""
     embedding_model: str = "BAAI/bge-small-en-v1.5"

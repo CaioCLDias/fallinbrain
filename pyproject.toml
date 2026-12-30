@@ -30,6 +30,7 @@ server = [
     "mcp>=1.20",
     "pgvector>=0.3",
     "psycopg[binary]>=3.2",
+    "python-multipart>=0.0.20",
     "pydantic-settings>=2.6",
     "sqlalchemy>=2.0",
     "uvicorn[standard]>=0.32",

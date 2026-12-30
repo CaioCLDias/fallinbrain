@@ -9,7 +9,7 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
-from fallinbrain.core.config import get_settings
+from fallinbrain.core.config import Settings, get_settings
 from fallinbrain.core.database import get_session_factory
 from fallinbrain.core.security import Sha256TokenIssuer
 from fallinbrain.domain.access import Principal
@@ -20,14 +20,17 @@ from fallinbrain.repositories.memory import (
     SqlAlchemyProjectRepository,
     SqlAlchemyVaultRepository,
 )
+from fallinbrain.repositories.oauth import SqlAlchemyOAuthRepository
 from fallinbrain.services.access import AccessService
 from fallinbrain.services.context import ContextService
 from fallinbrain.services.memories import DedupePolicy, MemoryDependencies, MemoryService
+from fallinbrain.services.oauth import OAuthDependencies, OAuthPolicy, OAuthService
 from fallinbrain.services.ports import (
     AuditTrail,
     CredentialRepository,
     Embedder,
     MemoryRepository,
+    OAuthRepository,
     ProjectRepository,
     SystemClock,
     Transaction,
@@ -49,6 +52,7 @@ class Repositories:
     credentials: CredentialRepository
     audit: AuditTrail
     tx: Transaction
+    oauth: OAuthRepository
     embedder: Embedder | None = None
     """Process-wide, not per request, but carried here so tests can swap it."""
     dedupe: DedupePolicy = field(default_factory=DedupePolicy)
@@ -64,6 +68,7 @@ def sqlalchemy_repositories(
         credentials=SqlAlchemyCredentialRepository(session),
         audit=SqlAlchemyAuditTrail(session),
         tx=session,
+        oauth=SqlAlchemyOAuthRepository(session),
         embedder=embedder,
         dedupe=dedupe or DedupePolicy(),
     )
@@ -114,6 +119,30 @@ def memory_service(repos: Repositories) -> MemoryService:
             tx=repos.tx,
             embedder=repos.embedder,
             dedupe=repos.dedupe,
+        )
+    )
+
+
+def oauth_policy(settings: Settings) -> OAuthPolicy:
+    origin = settings.public_url.rstrip("/")
+    hosts = frozenset(
+        host.strip().lower() for host in settings.oauth_redirect_hosts.split(",") if host.strip()
+    )
+    return OAuthPolicy(
+        resource_url=f"{origin}/mcp", consent_url=f"{origin}/oauth/consent", redirect_hosts=hosts
+    )
+
+
+def oauth_service(repos: Repositories, settings: Settings) -> OAuthService:
+    return OAuthService(
+        OAuthDependencies(
+            oauth=repos.oauth,
+            credentials=repos.credentials,
+            tokens=_tokens,
+            audit=repos.audit,
+            clock=_clock,
+            tx=repos.tx,
+            policy=oauth_policy(settings),
         )
     )
 

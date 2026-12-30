@@ -39,10 +39,10 @@ def mcp_client(running_app: FastAPI, auth: TokenFactory) -> ClientFactory:
     async def connect(*scopes: str) -> AsyncIterator[Client]:
         async with httpx2.AsyncClient(
             transport=httpx2.ASGITransport(app=running_app),
-            base_url="http://testserver",
+            base_url="https://testserver",
             headers=auth(*scopes),
         ) as http:
-            transport = streamable_http_client("http://testserver/mcp", http_client=http)
+            transport = streamable_http_client("https://testserver/mcp", http_client=http)
             async with Client(transport) as client:
                 yield client
 
@@ -81,7 +81,7 @@ async def test_lists_the_memory_tools(mcp_client: ClientFactory) -> None:
 @pytest.mark.anyio
 async def test_requests_without_a_valid_token_are_refused(running_app: FastAPI) -> None:
     async with httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=running_app), base_url="http://testserver"
+        transport=httpx2.ASGITransport(app=running_app), base_url="https://testserver"
     ) as http:
         missing = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         wrong = await http.post(
@@ -93,7 +93,7 @@ async def test_requests_without_a_valid_token_are_refused(running_app: FastAPI) 
 
     assert missing.status_code == wrong.status_code == 401
     assert "resource_metadata" in missing.headers["www-authenticate"]
-    assert metadata.json()["resource"] == "http://testserver/mcp"
+    assert metadata.json()["resource"] == "https://testserver/mcp"
 
 
 @pytest.mark.anyio

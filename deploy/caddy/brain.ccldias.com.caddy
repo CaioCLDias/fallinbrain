@@ -1,0 +1,50 @@
+# brain.ccldias.com on the host's Caddy. Installed at /etc/caddy/sites/brain.ccldias.com.caddy and
+# loaded by the existing `import sites/*.caddy` line. Self-contained on purpose: sites load in
+# alphabetical order, so this file cannot use snippets defined in ccldias.com.caddy. The
+# ia-hml.ccldias.com block in the main Caddyfile is not touched.
+#
+# Traffic: Cloudflare (proxy, WAF) → this Caddy (443) → Traefik on 127.0.0.1:8081 → k3s.
+# Do not put Cloudflare Access in front of /mcp, /token, /register, /revoke or /.well-known:
+# claude.ai's servers call them directly. /oauth/consent may sit behind Access (owner only).
+
+brain.ccldias.com {
+	# Its own Cloudflare Origin CA certificate (no wildcard: see the portfolio runbook), and
+	# Authenticated Origin Pulls: only Cloudflare holds the client certificate required here.
+	tls /etc/caddy/certs/brain-origin.pem /etc/caddy/certs/brain-origin.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/certs/cloudflare-origin-pull-ca.pem
+		}
+	}
+
+	# Only Cloudflare may connect (https://www.cloudflare.com/ips/, checked 2026-12-22).
+	@not_cloudflare not remote_ip 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+	respond @not_cloudflare 403
+
+	request_body {
+		max_size 1MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		-Server
+		-X-Powered-By
+	}
+
+	log {
+		output file /var/log/caddy/brain.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+		format json
+	}
+
+	reverse_proxy 127.0.0.1:8081 {
+		# The visitor's IP as Cloudflare saw it; always overwritten, so it cannot be forged.
+		header_up X-Client-IP {http.request.header.CF-Connecting-IP}
+		header_up X-Forwarded-Proto https
+	}
+}
