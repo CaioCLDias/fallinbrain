@@ -1,10 +1,11 @@
 """Dependency wiring: the only place where concrete implementations are chosen."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,7 @@ from fallinbrain.repositories.memory import (
     SqlAlchemyVaultRepository,
 )
 from fallinbrain.services.access import AccessService
+from fallinbrain.services.context import ContextService
 from fallinbrain.services.memories import MemoryDependencies, MemoryService
 from fallinbrain.services.ports import (
     AuditTrail,
@@ -57,9 +59,20 @@ def sqlalchemy_repositories(session: Session) -> Repositories:
     )
 
 
-def get_repositories() -> Iterator[Repositories]:
+RepositoriesFactory = Callable[[], AbstractContextManager[Repositories]]
+"""Opens one unit of work. The app holds one in ``app.state.repositories``."""
+
+
+@contextmanager
+def open_sqlalchemy_repositories() -> Iterator[Repositories]:
     with get_session_factory()() as session:
         yield sqlalchemy_repositories(session)
+
+
+def get_repositories(request: Request) -> Iterator[Repositories]:
+    factory: RepositoriesFactory = request.app.state.repositories
+    with factory() as repos:
+        yield repos
 
 
 RepositoriesDep = Annotated[Repositories, Depends(get_repositories)]
@@ -89,6 +102,10 @@ def memory_service(repos: Repositories) -> MemoryService:
             tx=repos.tx,
         )
     )
+
+
+def context_service(repos: Repositories) -> ContextService:
+    return ContextService(repos.vaults, repos.projects, memory_service(repos))
 
 
 def get_access_service(repos: RepositoriesDep) -> AccessService:

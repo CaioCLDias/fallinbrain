@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session
 
 from fallinbrain import admin_cli
 from fallinbrain.admin_cli import alembic_config
+from fallinbrain.api.deps import Repositories
 from fallinbrain.domain.access import AuditAction
+from fallinbrain.domain.memory import CapturePolicy
 from fallinbrain.models import AuditEventRow, CredentialRow, MemoryRow
 from tests import fake_secrets
 
@@ -197,3 +199,18 @@ def test_migrate_command_is_idempotent(
 def test_models_match_migrations(migrated: None) -> None:
     """Fails when a model changes without an Alembic migration."""
     command.check(alembic_config())
+
+
+def test_find_projects_by_remote(repos: Repositories) -> None:
+    personal = repos.vaults.add("personal", "Personal", CapturePolicy.AUTO, ())
+    work = repos.vaults.add("work", "Work", CapturePolicy.REVIEW, ())
+    repos.projects.add(personal.id, "brain", "Brain", ("github.com/owner/brain",))
+    repos.projects.add(work.id, "brain", "Brain", ("github.com/owner/brain", "gitlab.com/x/y"))
+
+    both = repos.projects.find_by_remote([personal.id, work.id], "github.com/owner/brain")
+    only_personal = repos.projects.find_by_remote([personal.id], "github.com/owner/brain")
+
+    assert [p.vault_id for p in both] == [personal.id, work.id]
+    assert len(only_personal) == 1
+    assert repos.projects.find_by_remote([personal.id], "gitlab.com/x/y") == []
+    assert repos.projects.find_by_remote([], "github.com/owner/brain") == []

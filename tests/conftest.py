@@ -1,10 +1,11 @@
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from fallinbrain.api.deps import access_service, get_repositories
+from fallinbrain.api.deps import Repositories, access_service
 from fallinbrain.core.config import Settings
 from fallinbrain.domain.memory import CapturePolicy
 from fallinbrain.main import create_app
@@ -21,11 +22,16 @@ def store() -> FakeStore:
     return store
 
 
+TEST_SETTINGS = Settings(environment="test", public_url="http://testserver")
+
+
 @pytest.fixture
 def app(store: FakeStore) -> FastAPI:
-    application = create_app(Settings(environment="test"))
-    application.dependency_overrides[get_repositories] = store.repositories
-    return application
+    @contextmanager
+    def repositories() -> Iterator[Repositories]:
+        yield store.repositories()
+
+    return create_app(TEST_SETTINGS, repositories)
 
 
 @pytest.fixture

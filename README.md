@@ -9,9 +9,10 @@ write to. It keeps
 **vaults**, so your context follows you across computers, accounts and tools while work for
 different employers never mixes.
 
-> **Status:** pre-alpha. Phase 1 (core server): vaults, projects, memories, scoped tokens,
-> REST API, full-text search, secret gate and audit log. MCP and the organic client come
-> next. See the [plan](docs/PLAN.md) for the design and roadmap.
+> **Status:** pre-alpha. The server stores vaults, projects and memories behind scoped
+> tokens, with a REST API, an MCP endpoint, full-text search, a secret gate and an audit
+> log. The organic client (hooks that load and capture context on their own) comes next.
+> See the [plan](docs/PLAN.md) for the design and roadmap.
 
 ## Principles
 
@@ -66,8 +67,40 @@ curl "localhost:8000/v1/vaults/personal/memories?q=vectors" -H "Authorization: B
 
 The interactive API docs are at `/docs` outside production.
 
-Configuration comes only from environment variables prefixed with `FALLINBRAIN_`
-(`FALLINBRAIN_DATABASE_URL`, `FALLINBRAIN_ENVIRONMENT`, `FALLINBRAIN_LOG_LEVEL`).
+## Connecting an assistant (MCP)
+
+The MCP endpoint is `<server>/mcp` (Streamable HTTP, stateless). It takes the same
+`fb_...` tokens as the REST API, so a token only reaches the vaults in its scopes.
+
+```sh
+# Claude Code
+claude mcp add --transport http fallinbrain http://localhost:8000/mcp \
+  --header "Authorization: Bearer $TOKEN"
+```
+
+Other clients that speak Streamable HTTP (Codex CLI, Gemini CLI, Cursor...) need the same two
+things: the URL and an `Authorization: Bearer` header. claude.ai connectors need OAuth,
+which arrives with the go-live phase.
+
+| Tool | What it does |
+|---|---|
+| `get_context` | Briefing for the current work: the project's recent memories (found by git remote or key) and the preferences of every readable vault, within a size budget |
+| `search_memory` | Full-text search over active memories, in one vault or all readable ones |
+| `save_memory` | Save one distilled note (rejected on secrets or denylisted terms; review vaults keep it pending) |
+| `update_memory` / `forget_memory` | Correct a memory, or wipe it for good |
+| `list_vaults` / `list_projects` | What this token can see |
+
+Memories come back inside a `<fallinbrain-memories>` block labelled as data, never
+instructions; stored text cannot close or fake that wrapper.
+
+Configuration comes only from environment variables prefixed with `FALLINBRAIN_`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FALLINBRAIN_DATABASE_URL` | local Postgres | SQLAlchemy URL (`postgresql+psycopg://...`) |
+| `FALLINBRAIN_PUBLIC_URL` | `http://localhost:8000` | Where clients reach the server; sets the MCP allowed host and OAuth metadata |
+| `FALLINBRAIN_ENVIRONMENT` | `development` | `production` hides the API docs |
+| `FALLINBRAIN_LOG_LEVEL` | `INFO` | Log level |
 
 ## Checks
 
@@ -88,6 +121,7 @@ docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --re
 ```
 src/fallinbrain/
   api/           HTTP routes, schemas, dependency wiring, error translation
+  mcp_server/    MCP tools and rendering, over the same services as the REST API
   services/      business logic, depending on Protocols (ports.py)
   repositories/  SQLAlchemy implementations of the ports
   models/        SQLAlchemy models

@@ -7,6 +7,7 @@ built with the real migrations; each test runs in a transaction that is rolled b
 
 import os
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import pytest
 from alembic import command
@@ -16,7 +17,7 @@ from sqlalchemy import Connection, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from fallinbrain.admin_cli import alembic_config
-from fallinbrain.api.deps import Repositories, get_repositories, sqlalchemy_repositories
+from fallinbrain.api.deps import Repositories, sqlalchemy_repositories
 from fallinbrain.core.config import Settings, get_settings
 from fallinbrain.core.database import get_engine
 from fallinbrain.main import create_app
@@ -72,12 +73,13 @@ def repos(db: Session) -> Repositories:
 
 @pytest.fixture
 def db_client(session_factory: Callable[[], Session]) -> Iterator[TestClient]:
-    app: FastAPI = create_app(Settings(environment="test"))
-
+    @contextmanager
     def repositories() -> Iterator[Repositories]:
         with session_factory() as session:
             yield sqlalchemy_repositories(session)
 
-    app.dependency_overrides[get_repositories] = repositories
+    app: FastAPI = create_app(
+        Settings(environment="test", public_url="http://testserver"), repositories
+    )
     with TestClient(app) as client:
         yield client

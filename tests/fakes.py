@@ -83,6 +83,12 @@ class FakeProjectRepository:
         self.rows[project.id] = project
         return project
 
+    def find_by_remote(self, vault_ids: Sequence[int], remote: str) -> Sequence[Project]:
+        return sorted(
+            (p for p in self.rows.values() if p.vault_id in vault_ids and remote in p.git_remotes),
+            key=lambda project: (project.vault_id, project.key),
+        )
+
 
 class FakeMemoryRepository:
     def __init__(self, clock: FakeClock) -> None:

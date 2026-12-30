@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     environment: Literal["development", "test", "production"] = "development"
     log_level: str = "INFO"
     database_url: str = "postgresql+psycopg://fallinbrain:fallinbrain@localhost:5432/fallinbrain"
+    public_url: str = "http://localhost:8000"
+    """Where clients reach this server, e.g. https://brain.example.com (no trailing slash)."""
 
 
 @lru_cache

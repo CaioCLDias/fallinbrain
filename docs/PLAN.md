@@ -121,11 +121,11 @@ enforced by the services.
 
 | Tool | Purpose |
 |---|---|
-| `get_context(project?)` | Compact briefing for a project: pinned memories, recent decisions, top relevant items, within a token budget |
-| `search_memory(query, vault?, project?, kind?)` | Hybrid search: Postgres full-text + vector similarity, reciprocal-rank fusion |
+| `get_context(git_remote?, vault?, project?)` | Compact briefing: the project's recent memories (resolved by git remote or key) and each readable vault's preferences, within a size budget. Pinned items and relevance ranking come with phase 4 |
+| `search_memory(query, vault?, project?, kind?)` | Postgres full-text search today; hybrid with vector similarity (reciprocal-rank fusion) in phase 4 |
 | `save_memory(...)` | Explicit save (same gate and dedupe as the hooks) |
-| `update_memory(id, ...)` / `forget(id)` | Correct or remove |
-| `list_projects(vault?)` | What the brain knows about |
+| `update_memory(vault, id, ...)` / `forget_memory(vault, id)` | Correct or remove |
+| `list_vaults()` / `list_projects(vault)` | What the token can see |
 
 Every tool only sees the vaults its credential is scoped to. Responses wrap memory in a
 clearly labelled block with its source, so the assistant treats it as data.

@@ -26,6 +26,8 @@ def test_domain_error_is_rendered_with_its_stable_code() -> None:
         raise NotFoundError("memory 42 not found")
 
     app.include_router(router)
+    # Routes added after create_app land behind the catch-all MCP mount; move them first.
+    app.router.routes.insert(0, app.router.routes.pop())
 
     response = TestClient(app).get("/boom")
 

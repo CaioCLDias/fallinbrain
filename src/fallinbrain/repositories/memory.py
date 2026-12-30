@@ -98,6 +98,16 @@ class SqlAlchemyProjectRepository:
         self._session.flush()
         return _project(row)
 
+    def find_by_remote(self, vault_ids: Sequence[int], remote: str) -> Sequence[Project]:
+        if not vault_ids:
+            return []
+        statement = (
+            select(ProjectRow)
+            .where(ProjectRow.vault_id.in_(vault_ids), ProjectRow.git_remotes.contains([remote]))
+            .order_by(ProjectRow.vault_id, ProjectRow.key)
+        )
+        return [_project(row) for row in self._session.scalars(statement)]
+
 
 class SqlAlchemyMemoryRepository:
     def __init__(self, session: Session) -> None:
