@@ -45,7 +45,7 @@ from fallinbrain.mcp_server.rendering import (
     render_vaults,
 )
 from fallinbrain.services.context import ContextRequest
-from fallinbrain.services.memories import MemoryChanges, SearchRequest
+from fallinbrain.services.memories import MemoryChanges, SaveOutcome, SearchRequest
 
 T = TypeVar("T")
 
@@ -261,8 +261,13 @@ def build_mcp_server(repositories: RepositoriesFactory, settings: Settings) -> M
 
         def action(repos: Repositories, principal: Principal) -> str:
             content = MemoryContent(kind, title, body, tuple(tags or ()))
-            memory = memory_service(repos).save(principal, vault, content, source, project)
-            return "Saved:\n" + render_memory(MemoryView(memory, vault, project))
+            result = memory_service(repos).save(principal, vault, content, source, project)
+            rendered = render_memory(MemoryView(result.memory, vault, project))
+            if result.outcome is SaveOutcome.DUPLICATE:
+                return "Not saved: this vault already holds the same memory:\n" + rendered
+            if result.outcome is SaveOutcome.SUPERSEDED and result.related:
+                return f"Saved, replacing memory {result.related.id}:\n" + rendered
+            return "Saved:\n" + rendered
 
         return await runner.run(action)
 

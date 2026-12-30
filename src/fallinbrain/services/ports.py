@@ -11,6 +11,7 @@ from fallinbrain.domain.memory import (
     CapturePolicy,
     Memory,
     MemoryContent,
+    MemoryKind,
     MemoryQuery,
     MemorySource,
     MemoryStatus,
@@ -57,12 +58,43 @@ class NewMemory:
     content: MemoryContent
     status: MemoryStatus
     source: MemorySource
+    embedding: "Vector | None" = None
+    supersedes_id: UUID | None = None
+
+
+Vector = tuple[float, ...]
+"""A normalised embedding of a memory's title and body."""
+
+
+@dataclass(frozen=True)
+class SimilarQuery:
+    """Nearest neighbours by cosine similarity inside one vault.
+
+    With ``any_project`` false the project must equal ``project_id`` exactly (``None``
+    matches only vault-level memories), which is what dedupe needs. Search sets it true and
+    filters by project only when ``project_id`` is given.
+    """
+
+    vector: Vector
+    statuses: tuple[MemoryStatus, ...] = (MemoryStatus.ACTIVE,)
+    project_id: int | None = None
+    any_project: bool = False
+    kind: MemoryKind | None = None
+    min_similarity: float = 0.0
+    limit: int = 10
+
+
+@dataclass(frozen=True)
+class Similar:
+    memory: Memory
+    similarity: float
 
 
 class MemoryRepository(Protocol):
     def add(self, memory: NewMemory) -> Memory: ...
     def get(self, vault_id: int, memory_id: UUID) -> Memory | None: ...
     def search(self, vault_id: int, query: MemoryQuery) -> Sequence[Memory]: ...
+    def similar(self, vault_id: int, query: SimilarQuery) -> Sequence[Similar]: ...
     def update(
         self,
         memory: Memory,
@@ -70,7 +102,18 @@ class MemoryRepository(Protocol):
         content: MemoryContent | None,
         project_id: int | None,
         status: MemoryStatus,
+        embedding: Vector | None,
     ) -> Memory: ...
+    def set_status(self, memory_id: UUID, status: MemoryStatus) -> Memory: ...
+    def without_embedding(self, limit: int) -> Sequence[Memory]: ...
+    def set_embedding(self, memory_id: UUID, embedding: Vector) -> None: ...
+
+
+class Embedder(Protocol):
+    """Turns texts into normalised vectors of ``EMBEDDING_DIMENSION`` floats."""
+
+    def embed(self, texts: Sequence[str]) -> list[Vector]: ...
+    def embed_query(self, text: str) -> Vector: ...
 
 
 class CredentialRepository(Protocol):

@@ -21,7 +21,7 @@ from fallinbrain.domain.memory import MemoryStatus
 from tests import fake_secrets
 from tests.client.conftest import SERVER, ClientFactory, MemoryTokenStore
 from tests.conftest import TokenFactory
-from tests.fakes import FakeStore
+from tests.fakes import FakeEmbedder, FakeStore
 
 USER_TEXT = "How should search work in the brain? " * 15
 ASSISTANT_TEXT = f"Use full-text search now; token {fake_secrets.GITHUB_TOKEN} is unrelated."
@@ -249,3 +249,22 @@ def test_one_worker_at_a_time(deps: HookDeps) -> None:
     os.utime(lock, (stale, stale))
     with worker_lock(deps.paths) as acquired:
         assert acquired
+
+
+def test_duplicates_are_counted_not_sent_twice(
+    deps: HookDeps,
+    tokens: MemoryTokenStore,
+    store: FakeStore,
+    client_factory: ClientFactory,
+    auth: TokenFactory,
+    tmp_path: Path,
+) -> None:
+    store.embedder = FakeEmbedder()
+    tokens.set(SERVER, "personal", _token(auth, "vault:personal:write"))
+    distiller = FakeDistiller([DECISION, DECISION])
+
+    capture(_payload(tmp_path), deps)
+    stats = _worker(deps, distiller, client_factory).run()
+
+    assert (stats.sent, stats.duplicates) == (1, 1)
+    assert len(store.memories.rows) == 1

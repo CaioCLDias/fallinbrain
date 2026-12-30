@@ -123,8 +123,8 @@ enforced by the services.
 
 | Tool | Purpose |
 |---|---|
-| `get_context(git_remote?, vault?, project?)` | Compact briefing: the project's recent memories (resolved by git remote or key) and each readable vault's preferences, within a size budget. Pinned items and relevance ranking come with phase 4 |
-| `search_memory(query, vault?, project?, kind?)` | Postgres full-text search today; hybrid with vector similarity (reciprocal-rank fusion) in phase 4 |
+| `get_context(git_remote?, vault?, project?)` | Compact briefing: the project's recent memories (resolved by git remote or key) and each readable vault's preferences, within a size budget. Pinned items come later |
+| `search_memory(query, vault?, project?, kind?)` | Hybrid: Postgres full-text ranking and pgvector cosine similarity, fused by reciprocal rank (shipped in phase 4) |
 | `save_memory(...)` | Explicit save (same gate and dedupe as the hooks) |
 | `update_memory(vault, id, ...)` / `forget_memory(vault, id)` | Correct or remove |
 | `list_vaults()` / `list_projects(vault)` | What the token can see |
@@ -163,7 +163,7 @@ The docs must say so; the default policy for non-personal vaults is `review`.
 | 1. Core server | Vaults, projects, memories, PAT auth with scopes, REST API, full-text search, server secret gate, audit log | Save/search/forget over REST with tests; secrets rejected |
 | 2. MCP | Streamable HTTP MCP endpoint with the tools above, PAT header auth | Claude Code (`claude mcp add --transport http`) reads and writes a vault |
 | 3. Organic client | `fallinbrain` CLI: setup, keychain tokens, project detection, `SessionStart` context, `PreCompact`/`SessionEnd` capture with local scrub + distill | A normal session loads context and leaves new memories without being asked |
-| 4. Smarter memory | pgvector + local embeddings, hybrid search, dedupe/supersede, review queue | Duplicates merged; company vault captures wait for review |
+| 4. Smarter memory | pgvector + local embeddings, hybrid search, dedupe/supersede, review queue (`fallinbrain review`), `fallinbrain-admin reindex` | Duplicates merged; company vault captures wait for review |
 | 5. Go live | OAuth 2.1 for claude.ai connectors, deploy `brain.ccldias.com` (the offline queue shipped with phase 3) | Same brain used from Claude Code (two accounts), Codex/Gemini CLI and claude.ai |
 | 6. Own it | Small web UI (browse, edit, review, forget), Markdown/Obsidian export, encrypted off-VPS backups | Everything visible and recoverable without SQL |
 | 7. Importers | `fallinbrain import` for Markdown folders and Excel/CSV, distilled through the same scrub and gate | A folder of notes and a spreadsheet become searchable memories, no raw files stored |

@@ -99,6 +99,19 @@ class BrainClient:
         result: dict[str, Any] = self._request("POST", f"/v1/vaults/{vault}/memories", json=body)
         return result
 
+    def pending(self, vault: str, limit: int = 50) -> list[dict[str, Any]]:
+        params = {"status": "pending_review", "limit": limit}
+        result: list[dict[str, Any]] = self._request(
+            "GET", f"/v1/vaults/{vault}/memories", params=params
+        )
+        return result
+
+    def accept(self, vault: str, memory_id: str) -> None:
+        self._request("POST", f"/v1/vaults/{vault}/memories/{memory_id}/accept")
+
+    def forget(self, vault: str, memory_id: str) -> None:
+        self._request("DELETE", f"/v1/vaults/{vault}/memories/{memory_id}")
+
 
 def _error_of(response: httpx2.Response) -> tuple[str, str]:
     try:

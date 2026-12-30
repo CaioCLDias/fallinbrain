@@ -17,7 +17,7 @@ from fallinbrain.domain.memory import (
     Vault,
 )
 from fallinbrain.models import MemoryRow, ProjectRow, VaultRow
-from fallinbrain.services.ports import NewMemory
+from fallinbrain.services.ports import NewMemory, Similar, SimilarQuery, Vector
 
 SEARCH_CONFIG = "english"
 
@@ -121,6 +121,8 @@ class SqlAlchemyMemoryRepository:
             source_client=memory.source.client,
             source_session_hash=memory.source.session_hash,
             captured_at=memory.source.captured_at,
+            supersedes_id=memory.supersedes_id,
+            embedding=list(memory.embedding) if memory.embedding else None,
         )
         self._apply_content(row, memory.content)
         self._session.add(row)
@@ -153,6 +155,45 @@ class SqlAlchemyMemoryRepository:
         statement = statement.limit(query.limit).offset(query.offset)
         return [_memory(row) for row in self._session.scalars(statement)]
 
+    def similar(self, vault_id: int, query: SimilarQuery) -> Sequence[Similar]:
+        distance = MemoryRow.embedding.cosine_distance(list(query.vector))
+        statement = select(MemoryRow, distance.label("distance")).where(
+            MemoryRow.vault_id == vault_id,
+            MemoryRow.status.in_(query.statuses),
+            MemoryRow.embedding.is_not(None),
+            distance <= 1 - query.min_similarity,
+        )
+        if not query.any_project:
+            statement = statement.where(MemoryRow.project_id.is_not_distinct_from(query.project_id))
+        elif query.project_id is not None:
+            statement = statement.where(MemoryRow.project_id == query.project_id)
+        if query.kind is not None:
+            statement = statement.where(MemoryRow.kind == query.kind)
+        statement = statement.order_by(distance).limit(query.limit)
+        return [
+            Similar(_memory(row), 1 - float(dist)) for row, dist in self._session.execute(statement)
+        ]
+
+    def set_status(self, memory_id: UUID, status: MemoryStatus) -> Memory:
+        row = self._session.get_one(MemoryRow, memory_id)
+        row.status = status
+        self._session.flush()
+        self._session.refresh(row)
+        return _memory(row)
+
+    def without_embedding(self, limit: int) -> Sequence[Memory]:
+        statement = (
+            select(MemoryRow)
+            .where(MemoryRow.embedding.is_(None), MemoryRow.title.is_not(None))
+            .order_by(MemoryRow.created_at)
+            .limit(limit)
+        )
+        return [_memory(row) for row in self._session.scalars(statement)]
+
+    def set_embedding(self, memory_id: UUID, embedding: Vector) -> None:
+        self._session.get_one(MemoryRow, memory_id).embedding = list(embedding)
+        self._session.flush()
+
     def update(
         self,
         memory: Memory,
@@ -160,10 +201,12 @@ class SqlAlchemyMemoryRepository:
         content: MemoryContent | None,
         project_id: int | None,
         status: MemoryStatus,
+        embedding: Vector | None,
     ) -> Memory:
         row = self._session.get_one(MemoryRow, memory.id)
         row.project_id = project_id
         row.status = status
+        row.embedding = list(embedding) if embedding else None
         self._apply_content(row, content)
         self._session.flush()
         self._session.refresh(row)

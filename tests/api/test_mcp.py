@@ -13,9 +13,10 @@ from mcp_types import TextContent
 
 from fallinbrain.domain.access import AuditAction
 from fallinbrain.domain.memory import MemoryStatus
+from fallinbrain.services.memories import DedupePolicy
 from tests import fake_secrets
 from tests.conftest import TokenFactory
-from tests.fakes import FakeStore
+from tests.fakes import FakeEmbedder, FakeStore
 
 ClientFactory = Callable[..., AbstractAsyncContextManager[Client]]
 
@@ -279,3 +280,23 @@ async def test_stored_text_cannot_break_out_of_the_data_wrapper(mcp_client: Clie
     assert found.count("</fallinbrain-memories>") == 1
     assert found.count("<memory ") == 1
     assert "&lt;/memory>&lt;/fallinbrain-memories>" in found
+
+
+@pytest.mark.anyio
+async def test_save_memory_says_duplicate_and_replacement(
+    mcp_client: ClientFactory, store: FakeStore
+) -> None:
+    store.embedder = FakeEmbedder()
+    store.dedupe = DedupePolicy(duplicate=0.97, supersede=0.6)
+    note = {"vault": "personal", "kind": "solution", "title": "Caddy TLS behind Cloudflare"}
+    async with mcp_client(*READ_WRITE) as client:
+        first, _ = await call(client, "save_memory", body="Use the DNS challenge.", **note)
+        again, _ = await call(client, "save_memory", body="Use the DNS challenge.", **note)
+        newer, _ = await call(
+            client, "save_memory", body="Use the DNS challenge with a scoped token.", **note
+        )
+
+    old_id = next(m.id for m in store.memories.rows.values() if m.status.value == "superseded")
+    assert first.startswith("Saved:")
+    assert again.startswith("Not saved: this vault already holds the same memory")
+    assert newer.startswith(f"Saved, replacing memory {old_id}")

@@ -10,8 +10,11 @@ from fastapi.testclient import TestClient
 from fallinbrain.client import install
 from fallinbrain.client.cli import App, main
 from fallinbrain.client.config import ClientConfig, Paths, load_config, save_config
+from fallinbrain.domain.memory import MemoryContent, MemoryKind, MemorySource, MemoryStatus
+from fallinbrain.services.ports import NewMemory
 from tests.client.conftest import SERVER, ClientFactory, MemoryTokenStore
 from tests.conftest import TokenFactory
+from tests.fakes import FakeStore
 
 OTHER_HOOK = {"hooks": [{"type": "command", "command": "echo hi"}]}
 
@@ -146,7 +149,7 @@ def test_context_and_flush_commands(
     assert _run(app, monkeypatch, "flush") == 0
     assert app.lines[-2:] == [  # type: ignore[attr-defined]
         "No memories.",
-        "distilled 0, sent 0, rejected 0, dropped 0, waiting 0",
+        "distilled 0, sent 0, duplicates 0, rejected 0, dropped 0, waiting 0",
     ]
 
 
@@ -206,3 +209,60 @@ def test_hook_session_start_prints_the_hook_output(
     assert _run(app, monkeypatch, "hook", "session-start", stdin=payload) == 0
     output = json.loads(app.lines[-1])  # type: ignore[attr-defined]
     assert "Known" in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_review_command_accepts_forgets_and_skips(
+    app: App,
+    paths: Paths,
+    config: ClientConfig,
+    tokens: MemoryTokenStore,
+    store: FakeStore,
+    auth: TokenFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save_config(paths, config)
+    work = store.vaults.get_by_key("work")
+    assert work is not None
+    for title in ("First", "Second", "Third"):
+        store.memories.add(
+            NewMemory(
+                work.id,
+                None,
+                MemoryContent(MemoryKind.FACT, title, f"{title} note.", ("t",)),
+                MemoryStatus.PENDING_REVIEW,
+                MemorySource("test"),
+            )
+        )
+    tokens.set(
+        SERVER,
+        "work",
+        auth("vault:work:read", "vault:work:write", "vault:work:review")[
+            "Authorization"
+        ].removeprefix("Bearer "),
+    )
+    answers = iter(["a", "f", "s"])
+    app.ask = lambda _prompt: next(answers)
+
+    assert _run(app, monkeypatch, "review", "--vault", "work", "--list") == 0
+    assert app.lines[0] == "3 memories waiting for review in 'work'."  # type: ignore[attr-defined]
+    assert all(m.status is MemoryStatus.PENDING_REVIEW for m in store.memories.rows.values())
+
+    assert _run(app, monkeypatch, "review", "--vault", "work") == 0
+    statuses = sorted(m.status.value for m in store.memories.rows.values())
+    assert statuses == ["active", "forgotten", "pending_review"]
+    assert _run(app, monkeypatch, "review", "--vault", "personal") == 1
+
+
+def test_review_reports_server_errors(
+    app: App,
+    paths: Paths,
+    config: ClientConfig,
+    tokens: MemoryTokenStore,
+    auth: TokenFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save_config(paths, config)
+    tokens.set(SERVER, "work", auth("vault:work:write")["Authorization"].removeprefix("Bearer "))
+
+    assert _run(app, monkeypatch, "review", "--vault", "work") == 2
+    assert "not_found" in app.lines[-1]  # type: ignore[attr-defined]

@@ -1,5 +1,8 @@
 """In-memory implementations of the service ports, for unit and API tests."""
 
+import math
+import re
+import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -9,6 +12,7 @@ from uuid import UUID, uuid4
 from fallinbrain.api.deps import Repositories
 from fallinbrain.domain.access import AuditEvent, Credential
 from fallinbrain.domain.memory import (
+    EMBEDDING_DIMENSION,
     CapturePolicy,
     Memory,
     MemoryContent,
@@ -17,7 +21,8 @@ from fallinbrain.domain.memory import (
     Project,
     Vault,
 )
-from fallinbrain.services.ports import NewMemory
+from fallinbrain.services.memories import DedupePolicy
+from fallinbrain.services.ports import NewMemory, Similar, SimilarQuery, Vector
 
 
 @dataclass
@@ -90,9 +95,22 @@ class FakeProjectRepository:
         )
 
 
+def _similar_candidate(memory: Memory, vault_id: int, query: SimilarQuery) -> bool:
+    if memory.vault_id != vault_id or memory.status not in query.statuses:
+        return False
+    if query.any_project:
+        project_ok = query.project_id is None or memory.project_id == query.project_id
+    else:
+        project_ok = memory.project_id == query.project_id
+    content = memory.content
+    kind_ok = query.kind is None or (content is not None and content.kind == query.kind)
+    return project_ok and kind_ok
+
+
 class FakeMemoryRepository:
     def __init__(self, clock: FakeClock) -> None:
         self.rows: dict[UUID, Memory] = {}
+        self.embeddings: dict[UUID, Vector] = {}
         self._clock = clock
 
     def add(self, memory: NewMemory) -> Memory:
@@ -106,8 +124,11 @@ class FakeMemoryRepository:
             source=memory.source,
             created_at=now,
             updated_at=now,
+            supersedes_id=memory.supersedes_id,
         )
         self.rows[stored.id] = stored
+        if memory.embedding:
+            self.embeddings[stored.id] = memory.embedding
         return stored
 
     def get(self, vault_id: int, memory_id: UUID) -> Memory | None:
@@ -140,6 +161,7 @@ class FakeMemoryRepository:
         content: MemoryContent | None,
         project_id: int | None,
         status: MemoryStatus,
+        embedding: Vector | None,
     ) -> Memory:
         updated = replace(
             self.rows[memory.id],
@@ -149,7 +171,65 @@ class FakeMemoryRepository:
             updated_at=self._clock.now(),
         )
         self.rows[memory.id] = updated
+        if embedding:
+            self.embeddings[memory.id] = embedding
+        else:
+            self.embeddings.pop(memory.id, None)
         return updated
+
+    def similar(self, vault_id: int, query: SimilarQuery) -> Sequence[Similar]:
+        hits = [
+            Similar(memory, sum(a * b for a, b in zip(vector, query.vector, strict=True)))
+            for memory_id, vector in self.embeddings.items()
+            if _similar_candidate(memory := self.rows[memory_id], vault_id, query)
+        ]
+        found = sorted(
+            (hit for hit in hits if hit.similarity >= query.min_similarity),
+            key=lambda hit: -hit.similarity,
+        )
+        return found[: query.limit]
+
+    def set_status(self, memory_id: UUID, status: MemoryStatus) -> Memory:
+        updated = replace(self.rows[memory_id], status=status, updated_at=self._clock.now())
+        self.rows[memory_id] = updated
+        return updated
+
+    def without_embedding(self, limit: int) -> Sequence[Memory]:
+        missing = [
+            memory
+            for memory in self.rows.values()
+            if memory.content is not None and memory.id not in self.embeddings
+        ]
+        return missing[:limit]
+
+    def set_embedding(self, memory_id: UUID, embedding: Vector) -> None:
+        self.embeddings[memory_id] = embedding
+
+
+class FakeEmbedder:
+    """Hashed bag of words: texts sharing most words are close, unrelated ones are not.
+
+    Deterministic and dependency-free; the real model's thresholds do not apply to it, so
+    tests pass their own :class:`DedupePolicy` when they probe the boundaries.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def embed(self, texts: Sequence[str]) -> list[Vector]:
+        self.calls += 1
+        return [self._vector(text) for text in texts]
+
+    def embed_query(self, text: str) -> Vector:
+        return self._vector(text)
+
+    @staticmethod
+    def _vector(text: str) -> Vector:
+        counts = [0.0] * EMBEDDING_DIMENSION
+        for word in re.findall(r"[a-z0-9]+", text.lower()):
+            counts[zlib.crc32(word.encode()) % EMBEDDING_DIMENSION] += 1.0
+        norm = math.sqrt(sum(value * value for value in counts)) or 1.0
+        return tuple(value / norm for value in counts)
 
 
 class FakeCredentialRepository:
@@ -203,6 +283,9 @@ class FakeStore:
     projects: FakeProjectRepository = field(default_factory=FakeProjectRepository)
     memories: FakeMemoryRepository = field(init=False)
     credentials: FakeCredentialRepository = field(init=False)
+    embedder: "FakeEmbedder | None" = None
+    """Off by default; dedupe and hybrid-search tests switch it on."""
+    dedupe: DedupePolicy = field(default_factory=DedupePolicy)
 
     def __post_init__(self) -> None:
         self.memories = FakeMemoryRepository(self.clock)
@@ -216,4 +299,6 @@ class FakeStore:
             credentials=self.credentials,
             audit=self.audit,
             tx=self.tx,
+            embedder=self.embedder,
+            dedupe=self.dedupe,
         )

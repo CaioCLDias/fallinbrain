@@ -13,6 +13,7 @@ MAX_TITLE_LENGTH = 200
 MAX_BODY_LENGTH = 1500
 MAX_TAGS = 20
 MAX_TAG_LENGTH = 50
+EMBEDDING_DIMENSION = 384  # BAAI/bge-small-en-v1.5
 
 
 class CapturePolicy(StrEnum):

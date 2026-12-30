@@ -17,6 +17,7 @@ from fallinbrain.domain.memory import (
     Project,
     Vault,
 )
+from fallinbrain.services.memories import SaveOutcome
 
 
 class StrictModel(BaseModel):
@@ -119,6 +120,7 @@ class MemoryOut(BaseModel):
     body: str | None
     tags: list[str]
     source: SourceOut
+    supersedes: UUID | None = Field(default=None, description="The memory this one replaced")
     created_at: datetime
     updated_at: datetime
 
@@ -135,9 +137,19 @@ class MemoryOut(BaseModel):
             body=content.body if content else None,
             tags=list(content.tags) if content else [],
             source=SourceOut(client=memory.source.client, captured_at=memory.source.captured_at),
+            supersedes=memory.supersedes_id,
             created_at=memory.created_at,
             updated_at=memory.updated_at,
         )
+
+
+class SavedMemoryOut(MemoryOut):
+    outcome: SaveOutcome = Field(
+        description="created; duplicate (nothing stored, `id` is the existing memory); or "
+        "superseded (`related` was replaced, at once in auto vaults, on acceptance in review "
+        "vaults)"
+    )
+    related: UUID | None = None
 
 
 # Credentials

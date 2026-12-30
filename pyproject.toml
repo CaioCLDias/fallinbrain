@@ -25,8 +25,10 @@ dependencies = [
 [project.optional-dependencies]
 server = [
     "alembic>=1.14",
+    "fastembed>=0.5",
     "fastapi>=0.115",
     "mcp>=1.20",
+    "pgvector>=0.3",
     "psycopg[binary]>=3.2",
     "pydantic-settings>=2.6",
     "sqlalchemy>=2.0",

@@ -3,6 +3,7 @@
 import uuid
 from datetime import datetime
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Computed,
     DateTime,
@@ -16,7 +17,12 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
-from fallinbrain.domain.memory import CapturePolicy, MemoryKind, MemoryStatus
+from fallinbrain.domain.memory import (
+    EMBEDDING_DIMENSION,
+    CapturePolicy,
+    MemoryKind,
+    MemoryStatus,
+)
 from fallinbrain.models.base import Base, TimestampMixin, str_enum
 
 
@@ -50,6 +56,12 @@ class MemoryRow(TimestampMixin, Base):
     __table_args__ = (
         Index("ix_memories_vault_status_updated", "vault_id", "status", "updated_at"),
         Index("ix_memories_search_vector", "search_vector", postgresql_using="gin"),
+        Index(
+            "ix_memories_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -76,3 +88,5 @@ class MemoryRow(TimestampMixin, Base):
     search_vector: Mapped[str] = mapped_column(
         TSVECTOR, Computed("to_tsvector('english'::regconfig, search_text)", persisted=True)
     )
+    # Normalised embedding of title and body (NULL when embeddings are off or forgotten).
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSION))

@@ -2,16 +2,18 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from fallinbrain.core.config import get_settings
 from fallinbrain.core.database import get_session_factory
 from fallinbrain.core.security import Sha256TokenIssuer
 from fallinbrain.domain.access import Principal
+from fallinbrain.embeddings import get_embedder
 from fallinbrain.repositories.access import SqlAlchemyAuditTrail, SqlAlchemyCredentialRepository
 from fallinbrain.repositories.memory import (
     SqlAlchemyMemoryRepository,
@@ -20,10 +22,11 @@ from fallinbrain.repositories.memory import (
 )
 from fallinbrain.services.access import AccessService
 from fallinbrain.services.context import ContextService
-from fallinbrain.services.memories import MemoryDependencies, MemoryService
+from fallinbrain.services.memories import DedupePolicy, MemoryDependencies, MemoryService
 from fallinbrain.services.ports import (
     AuditTrail,
     CredentialRepository,
+    Embedder,
     MemoryRepository,
     ProjectRepository,
     SystemClock,
@@ -46,9 +49,14 @@ class Repositories:
     credentials: CredentialRepository
     audit: AuditTrail
     tx: Transaction
+    embedder: Embedder | None = None
+    """Process-wide, not per request, but carried here so tests can swap it."""
+    dedupe: DedupePolicy = field(default_factory=DedupePolicy)
 
 
-def sqlalchemy_repositories(session: Session) -> Repositories:
+def sqlalchemy_repositories(
+    session: Session, embedder: Embedder | None = None, dedupe: DedupePolicy | None = None
+) -> Repositories:
     return Repositories(
         vaults=SqlAlchemyVaultRepository(session),
         projects=SqlAlchemyProjectRepository(session),
@@ -56,6 +64,8 @@ def sqlalchemy_repositories(session: Session) -> Repositories:
         credentials=SqlAlchemyCredentialRepository(session),
         audit=SqlAlchemyAuditTrail(session),
         tx=session,
+        embedder=embedder,
+        dedupe=dedupe or DedupePolicy(),
     )
 
 
@@ -65,8 +75,10 @@ RepositoriesFactory = Callable[[], AbstractContextManager[Repositories]]
 
 @contextmanager
 def open_sqlalchemy_repositories() -> Iterator[Repositories]:
+    settings = get_settings()
+    dedupe = DedupePolicy(settings.dedupe_duplicate, settings.dedupe_supersede)
     with get_session_factory()() as session:
-        yield sqlalchemy_repositories(session)
+        yield sqlalchemy_repositories(session, get_embedder(), dedupe)
 
 
 def get_repositories(request: Request) -> Iterator[Repositories]:
@@ -100,6 +112,8 @@ def memory_service(repos: Repositories) -> MemoryService:
             audit=repos.audit,
             clock=_clock,
             tx=repos.tx,
+            embedder=repos.embedder,
+            dedupe=repos.dedupe,
         )
     )
 

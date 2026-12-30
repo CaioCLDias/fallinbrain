@@ -10,8 +10,8 @@ write to. It keeps
 different employers never mixes.
 
 > **Status:** pre-alpha. The server stores vaults, projects and memories behind scoped
-> tokens, with a REST API, an MCP endpoint, full-text search, a secret gate and an audit
-> log. The `fallinbrain` client installs Claude Code hooks that load context when a session
+> tokens, with a REST API, an MCP endpoint, hybrid search (full-text plus local
+> embeddings), duplicate detection, a secret gate and an audit log. The `fallinbrain` client installs Claude Code hooks that load context when a session
 > starts and capture new memories when it ends. See the [plan](docs/PLAN.md) for the design
 > and roadmap.
 
@@ -89,8 +89,8 @@ which arrives with the go-live phase.
 | Tool | What it does |
 |---|---|
 | `get_context` | Briefing for the current work: the project's recent memories (found by git remote or key) and the preferences of every readable vault, within a size budget |
-| `search_memory` | Full-text search over active memories, in one vault or all readable ones |
-| `save_memory` | Save one distilled note (rejected on secrets or denylisted terms; review vaults keep it pending) |
+| `search_memory` | Hybrid search (full-text and vector similarity, fused by rank) over active memories, in one vault or all readable ones |
+| `save_memory` | Save one distilled note (rejected on secrets or denylisted terms; review vaults keep it pending). Says when the note was already stored or replaces an older one |
 | `update_memory` / `forget_memory` | Correct a memory, or wipe it for good |
 | `list_vaults` / `list_projects` | What this token can see |
 
@@ -150,6 +150,36 @@ A capture-only token (`vault:<key>:write`) is enough for the hooks to save; load
 needs `read` too. Company vaults should keep the `review` policy, so captured notes wait for
 approval before any session sees them.
 
+## Search, duplicates and review
+
+The server embeds every memory locally with `BAAI/bge-small-en-v1.5` (fastembed, CPU, no
+memory text leaves the process; the model downloads once, about 70 MB). Search fuses
+Postgres full-text ranking with vector similarity, so a query finds notes that share its
+meaning, not only its words.
+
+On save, the closest memory of the same project decides what happens:
+
+| Outcome | When | Result |
+|---|---|---|
+| `duplicate` | similarity ≥ `FALLINBRAIN_DEDUPE_DUPLICATE` and the new note adds no new word | nothing stored; REST answers `200` with the existing memory |
+| `superseded` | similarity ≥ `FALLINBRAIN_DEDUPE_SUPERSEDE`, same kind | new memory stored with `supersedes`; the old one becomes `superseded` (in review vaults, when the new one is accepted) |
+| `created` | otherwise | new memory |
+
+Similarity alone cannot separate a copy from an update ("targets Python 3.11" and "3.12"
+score 0.975), which is why a duplicate must add no new word. Superseded memories stay
+searchable with `status=superseded`.
+
+Review memories that wait in a `review` vault (needs `read`, `write` and `review` scopes):
+
+```sh
+fallinbrain login --vault work      # once, with a token holding those scopes
+fallinbrain review --vault work     # [a]ccept, [f]orget, [s]kip or [q]uit each one
+fallinbrain review --vault work --list
+```
+
+Memories saved before embeddings were on (or with `FALLINBRAIN_EMBEDDINGS=none`) get their
+vectors with `fallinbrain-admin reindex`.
+
 Configuration comes only from environment variables prefixed with `FALLINBRAIN_`:
 
 | Variable | Default | Meaning |
@@ -158,6 +188,11 @@ Configuration comes only from environment variables prefixed with `FALLINBRAIN_`
 | `FALLINBRAIN_PUBLIC_URL` | `http://localhost:8000` | Where clients reach the server; sets the MCP allowed host and OAuth metadata |
 | `FALLINBRAIN_ENVIRONMENT` | `development` | `production` hides the API docs |
 | `FALLINBRAIN_LOG_LEVEL` | `INFO` | Log level |
+| `FALLINBRAIN_EMBEDDINGS` | `fastembed` | `none` turns off vector search and duplicate detection |
+| `FALLINBRAIN_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | fastembed model (must produce 384 dimensions) |
+| `FALLINBRAIN_EMBEDDING_CACHE_DIR` | temp folder | Where the model files are kept; set it to a volume in containers |
+| `FALLINBRAIN_DEDUPE_DUPLICATE` | `0.95` | Duplicate threshold (cosine similarity) |
+| `FALLINBRAIN_DEDUPE_SUPERSEDE` | `0.82` | Supersede threshold (cosine similarity) |
 
 ## Checks
 
@@ -185,7 +220,8 @@ src/fallinbrain/
   migrations/    Alembic migrations (every model change ships with one)
   domain/        plain types: vaults, memories, scopes
   core/          settings, database, tokens, domain errors
-  admin_cli.py   fallinbrain-admin: migrate, create-vault, issue-token
+  embeddings/    local embedding adapter (fastembed)
+  admin_cli.py   fallinbrain-admin: migrate, create-vault, issue-token, reindex
   client/        the fallinbrain CLI: hooks, scrub, distillers, send queue (no server imports)
 tests/
   unit/  api/    fast tests over in-memory fakes

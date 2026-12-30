@@ -16,6 +16,9 @@ from fallinbrain.api.deps import access_service, sqlalchemy_repositories, vault_
 from fallinbrain.core.database import get_session_factory
 from fallinbrain.core.errors import DomainError
 from fallinbrain.domain.memory import CapturePolicy
+from fallinbrain.embeddings import get_embedder
+from fallinbrain.repositories.memory import SqlAlchemyMemoryRepository
+from fallinbrain.services.indexing import reindex
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
@@ -51,6 +54,15 @@ def _issue_token(args: argparse.Namespace) -> str:
     )
 
 
+def _reindex(_args: argparse.Namespace) -> str:
+    embedder = get_embedder()
+    if embedder is None:
+        return "Embeddings are off (FALLINBRAIN_EMBEDDINGS=none): nothing to do."
+    with get_session_factory()() as session:
+        count = reindex(SqlAlchemyMemoryRepository(session), embedder, session)
+    return f"Embedded {count} memories."
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fallinbrain-admin", description=__doc__)
     commands = parser.add_subparsers(required=True)
@@ -74,6 +86,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="'admin' or 'vault:<key>:read|write|review' (repeatable)",
     )
     token.set_defaults(handler=_issue_token)
+
+    index = commands.add_parser(
+        "reindex", help="Embed memories that have no vector yet (after enabling embeddings)."
+    )
+    index.set_defaults(handler=_reindex)
     return parser
 
 

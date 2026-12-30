@@ -65,6 +65,7 @@ class Job:
 class QueueStats:
     distilled: int = 0
     sent: int = 0
+    duplicates: int = 0
     rejected: int = 0
     dropped: int = 0
     waiting: int = 0
@@ -191,7 +192,7 @@ class QueueWorker:
             return True
         try:
             with self.client_factory(server, token) as client:
-                client.save(job.vault, candidates[0], job.source, job.git_remote)
+                saved = client.save(job.vault, candidates[0], job.source, job.git_remote)
         except ServerUnavailableError as error:
             log.info("server unavailable (%s); %s kept for later", error, job.path.name)
             return False
@@ -201,6 +202,9 @@ class QueueWorker:
             stats.rejections.append(error.code)
             job.path.unlink(missing_ok=True)
             return True
-        stats.sent += 1
+        if saved.get("outcome") == "duplicate":
+            stats.duplicates += 1
+        else:
+            stats.sent += 1
         job.path.unlink(missing_ok=True)
         return True

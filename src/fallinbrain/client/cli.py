@@ -36,6 +36,7 @@ class App:
     tokens: TokenStore
     client_factory: Callable[..., BrainClient] = BrainClient
     out: Callable[[str], None] = print
+    ask: Callable[[str], str] = input
 
     def config(self) -> ClientConfig:
         return load_config(self.paths)
@@ -135,9 +136,10 @@ def cmd_flush(app: App, args: argparse.Namespace) -> int:
     )
     stats = worker.run()
     log.info(
-        "flush: distilled %s, sent %s, rejected %s, dropped %s, waiting %s",
+        "flush: distilled %s, sent %s, duplicates %s, rejected %s, dropped %s, waiting %s",
         stats.distilled,
         stats.sent,
+        stats.duplicates,
         stats.rejected,
         stats.dropped,
         stats.waiting,
@@ -145,9 +147,48 @@ def cmd_flush(app: App, args: argparse.Namespace) -> int:
     if not args.quiet:
         reasons = f" ({', '.join(sorted(set(stats.rejections)))})" if stats.rejections else ""
         app.out(
-            f"distilled {stats.distilled}, sent {stats.sent}, rejected {stats.rejected}{reasons},"
+            f"distilled {stats.distilled}, sent {stats.sent}, duplicates {stats.duplicates},"
+            f" rejected {stats.rejected}{reasons},"
             f" dropped {stats.dropped}, waiting {stats.waiting}"
         )
+    return 0
+
+
+def _describe(memory: dict[str, Any]) -> str:
+    lines = [f"[{memory['kind']}] {memory['title']}", memory["body"]]
+    if memory.get("tags"):
+        lines.append("Tags: " + ", ".join(memory["tags"]))
+    if memory.get("project"):
+        lines.append(f"Project: {memory['project']}")
+    if memory.get("supersedes"):
+        lines.append(f"Replaces: {memory['supersedes']}")
+    return "\n".join(lines)
+
+
+def cmd_review(app: App, args: argparse.Namespace) -> int:
+    """Walk the memories waiting for review: accept, forget or skip each one."""
+    config = app.config()
+    server = config.require_server()
+    token = app.tokens.get(server, args.vault)
+    if token is None:
+        app.out(f"No token for vault '{args.vault}'. Run `fallinbrain login` first.")
+        return 1
+    with app.client_factory(server, token) as client:
+        pending = client.pending(args.vault)
+        app.out(f"{len(pending)} memories waiting for review in '{args.vault}'.")
+        for memory in pending:
+            app.out("\n" + _describe(memory))
+            if args.list:
+                continue
+            answer = app.ask("[a]ccept, [f]orget, [s]kip, [q]uit? ").strip().lower()[:1]
+            if answer == "q":
+                break
+            if answer == "a":
+                client.accept(args.vault, memory["id"])
+                app.out("Accepted.")
+            elif answer == "f":
+                client.forget(args.vault, memory["id"])
+                app.out("Forgotten.")
     return 0
 
 
@@ -204,6 +245,11 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--cwd", default=".")
         command.set_defaults(handler=handler)
 
+    review = sub.add_parser("review", help="accept or forget memories waiting for review")
+    review.add_argument("--vault", required=True)
+    review.add_argument("--list", action="store_true", help="only list them")
+    review.set_defaults(handler=cmd_review)
+
     flush = sub.add_parser("flush", help="distill and send queued captures now")
     flush.add_argument("--quiet", action="store_true")
     flush.set_defaults(handler=cmd_flush)
@@ -229,6 +275,6 @@ def main(argv: Sequence[str] | None = None, app: App | None = None) -> int:
     handler: Callable[[App, argparse.Namespace], int] = args.handler
     try:
         return handler(app, args)
-    except (ConfigError, DistillError) as error:
+    except (ConfigError, DistillError, RejectedError, ServerUnavailableError) as error:
         app.out(f"error: {error}")
         return 2

@@ -3,9 +3,10 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from fallinbrain.domain.access import AuditAction
+from fallinbrain.services.memories import DedupePolicy
 from tests import fake_secrets
 from tests.conftest import TokenFactory
-from tests.fakes import FakeStore
+from tests.fakes import FakeEmbedder, FakeStore
 
 READ_WRITE = ("vault:personal:read", "vault:personal:write")
 
@@ -257,3 +258,30 @@ def test_domain_limits_surface_as_invalid_input(client: TestClient, auth: TokenF
     )
 
     assert response.json()["error"]["code"] == "invalid_input"
+
+
+def test_save_reports_duplicates_and_supersedes(
+    client: TestClient, auth: TokenFactory, store: FakeStore
+) -> None:
+    store.embedder = FakeEmbedder()
+    store.dedupe = DedupePolicy(duplicate=0.97, supersede=0.6)
+    headers = auth(*READ_WRITE)
+    first = save(client, headers)
+
+    again = client.post("/v1/vaults/personal/memories", json=memory_body(), headers=headers)
+    newer = client.post(
+        "/v1/vaults/personal/memories",
+        json=memory_body(body="pgvector arrived in phase 4; FTS still covers exact words."),
+        headers=headers,
+    )
+    listed = client.get("/v1/vaults/personal/memories", headers=headers).json()
+
+    assert first["outcome"] == "created" and first["related"] is None
+    assert again.status_code == 200
+    assert again.json()["outcome"] == "duplicate"
+    assert again.json()["id"] == first["id"]
+    assert newer.status_code == 201
+    assert newer.json()["outcome"] == "superseded"
+    assert newer.json()["related"] == first["id"]
+    assert newer.json()["supersedes"] == first["id"]
+    assert [m["id"] for m in listed] == [newer.json()["id"]]

@@ -6,10 +6,15 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Response, status
 
 from fallinbrain.api.deps import MemoryServiceDep, PrincipalDep, VaultServiceDep
-from fallinbrain.api.schemas import MemoryCreate, MemoryOut, MemoryUpdate
+from fallinbrain.api.schemas import MemoryCreate, MemoryOut, MemoryUpdate, SavedMemoryOut
 from fallinbrain.domain.access import Principal
 from fallinbrain.domain.memory import Memory, MemoryContent, MemoryKind, MemorySource, MemoryStatus
-from fallinbrain.services.memories import MAX_PAGE_SIZE, MemoryChanges, SearchRequest
+from fallinbrain.services.memories import (
+    MAX_PAGE_SIZE,
+    MemoryChanges,
+    SaveOutcome,
+    SearchRequest,
+)
 from fallinbrain.services.vaults import VaultService
 
 router = APIRouter(prefix="/vaults/{vault_key}/memories", tags=["memories"])
@@ -24,15 +29,20 @@ def _out(
     return [MemoryOut.of(memory, vault_key, project_keys) for memory in memories]
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    responses={200: {"description": "Duplicate: the vault already holds this memory"}},
+)
 def save_memory(
     vault_key: str,
     body: MemoryCreate,
+    response: Response,
     principal: PrincipalDep,
     memories: MemoryServiceDep,
     vaults: VaultServiceDep,
-) -> MemoryOut:
-    memory = memories.save(
+) -> SavedMemoryOut:
+    result = memories.save(
         principal,
         vault_key,
         MemoryContent(body.kind, body.title, body.body, tuple(body.tags)),
@@ -40,7 +50,14 @@ def save_memory(
         project_key=body.project,
         git_remote=body.git_remote,
     )
-    return _out([memory], vault_key, principal, vaults)[0]
+    if result.outcome is SaveOutcome.DUPLICATE:
+        response.status_code = status.HTTP_200_OK
+    out = _out([result.memory], vault_key, principal, vaults)[0]
+    return SavedMemoryOut(
+        **out.model_dump(),
+        outcome=result.outcome,
+        related=result.related.id if result.related else None,
+    )
 
 
 @router.get("")
