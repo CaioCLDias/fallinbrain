@@ -120,6 +120,10 @@ def get_memory_service(repos: RepositoriesDep) -> MemoryService:
     return memory_service(repos)
 
 
+def get_context_service(repos: RepositoriesDep) -> ContextService:
+    return context_service(repos)
+
+
 def get_principal(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     access: Annotated[AccessService, Depends(get_access_service)],
@@ -131,3 +135,4 @@ PrincipalDep = Annotated[Principal, Depends(get_principal)]
 AccessServiceDep = Annotated[AccessService, Depends(get_access_service)]
 VaultServiceDep = Annotated[VaultService, Depends(get_vault_service)]
 MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]
+ContextServiceDep = Annotated[ContextService, Depends(get_context_service)]

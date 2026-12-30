@@ -37,6 +37,7 @@ from fallinbrain.domain.access import Principal, VaultAction
 from fallinbrain.domain.memory import Memory, MemoryContent, MemoryKind, MemorySource
 from fallinbrain.mcp_server.rendering import (
     MemoryView,
+    briefing_views,
     project_keys,
     render_memories,
     render_memory,
@@ -201,11 +202,10 @@ def build_mcp_server(repositories: RepositoriesFactory, settings: Settings) -> M
         def action(repos: Repositories, principal: Principal) -> str:
             request = ContextRequest(vault, project, git_remote, limit)
             briefings = context_service(repos).get_context(principal, request)
-            views = [
-                view
-                for briefing in briefings
-                for view in _views(repos, principal, briefing.vault.key, briefing.memories)
-            ]
+            vaults = vault_service(repos)
+            views = briefing_views(
+                briefings, lambda key: project_keys(vaults.list_projects(principal, key))
+            )
             return render_memories(views, max_chars)
 
         return await runner.run(action)

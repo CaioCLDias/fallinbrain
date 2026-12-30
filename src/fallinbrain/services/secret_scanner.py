@@ -1,4 +1,4 @@
-"""Rule-based secret scanner used by the server gate (and later by the client scrub).
+"""Rule-based secret scanner shared by the server gate and the client scrub.
 
 The rules favour rejecting a borderline note over storing a credential: a rejected memory
 can be reworded, a leaked key cannot be taken back.
@@ -91,6 +91,33 @@ class RegexSecretScanner:
                     findings.append(Finding(rule.name))
                     break
         return findings
+
+    def redact(self, text: str) -> tuple[str, Sequence[Finding]]:
+        """Replace every accepted match with ``[REDACTED:<rule>]``.
+
+        Only the client uses this, on text it is about to hand to a distiller: the server
+        never masks, it rejects. Rules with a capture group redact only the captured value,
+        so ``password = hunter2...`` keeps the word ``password`` for context.
+        """
+        findings: list[Finding] = []
+        for rule in self._rules:
+            hits = 0
+
+            def replace(match: re.Match[str], rule: Rule = rule) -> str:
+                nonlocal hits
+                group = 1 if match.groups() else 0
+                if not rule.accept(match.group(group)):
+                    return match.group(0)
+                hits += 1
+                start, end = match.span(group)
+                offset = match.start()
+                whole = match.group(0)
+                return f"{whole[: start - offset]}[REDACTED:{rule.name}]{whole[end - offset :]}"
+
+            text = rule.pattern.sub(replace, text)
+            if hits:
+                findings.append(Finding(rule.name))
+        return text, findings
 
 
 def find_denylisted(text: str, terms: Sequence[str]) -> bool:

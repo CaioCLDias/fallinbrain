@@ -84,6 +84,11 @@ class MemoryCreate(StrictModel):
     body: str = Field(min_length=1, max_length=MAX_BODY_LENGTH)
     tags: list[str] = Field(default_factory=list, max_length=MAX_TAGS)
     project: str | None = Field(default=None, max_length=63)
+    git_remote: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Used to find the project when `project` is not given",
+    )
     source: SourceIn
 
 
@@ -167,3 +172,11 @@ class CredentialOut(BaseModel):
 
 class IssuedCredentialOut(CredentialOut):
     token: str = Field(description="Shown once. Store it in a keychain or secret manager.")
+
+
+# Context
+
+
+class ContextOut(BaseModel):
+    text: str = Field(description="Briefing rendered as a labelled block of stored data")
+    memories: int = Field(description="Number of memories in the briefing")

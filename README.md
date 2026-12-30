@@ -11,8 +11,12 @@ different employers never mixes.
 
 > **Status:** pre-alpha. The server stores vaults, projects and memories behind scoped
 > tokens, with a REST API, an MCP endpoint, full-text search, a secret gate and an audit
-> log. The organic client (hooks that load and capture context on their own) comes next.
-> See the [plan](docs/PLAN.md) for the design and roadmap.
+> log. The `fallinbrain` client installs Claude Code hooks that load context when a session
+> starts and capture new memories when it ends. See the [plan](docs/PLAN.md) for the design
+> and roadmap.
+
+The package has two halves: `pip install fallinbrain` (or `uv tool install fallinbrain`) is
+the light client for each machine; `fallinbrain[server]` adds the server stack.
 
 ## Principles
 
@@ -93,6 +97,59 @@ which arrives with the go-live phase.
 Memories come back inside a `<fallinbrain-memories>` block labelled as data, never
 instructions; stored text cannot close or fake that wrapper.
 
+## Organic memory (Claude Code hooks)
+
+The `fallinbrain` client makes memory automatic: a session starts with what the brain knows
+about the project, and leaves new memories behind when it ends, without anyone asking.
+
+```sh
+uv tool install fallinbrain                       # on each machine
+fallinbrain login --server https://brain.example.com --vault personal   # prompts for the token
+fallinbrain install-hooks                         # adds three hooks to ~/.claude/settings.json
+fallinbrain status                                # routing, distiller and queue for this folder
+```
+
+What the hooks do:
+
+1. **SessionStart** finds the project from the git remote and injects its briefing (the same
+   one `get_context` returns) as context.
+2. **PreCompact / SessionEnd** read only the new part of the transcript, keep what the user
+   and the assistant wrote (tool inputs and results are left out), **mask secrets and
+   denylisted terms locally**, and put the text in an on-disk queue. A detached worker then
+   distills it into a few memories, drops any that still trip the scrub, and sends them.
+   While the server is unreachable, memories wait in the queue and go out on the next run.
+3. Hooks never block or break a session: errors go to the client log, never to the
+   assistant. The log records counts and error codes, never memory text.
+
+The distiller is the logged-in `claude -p` (Haiku) by default. With
+`pip install fallinbrain[anthropic]` and `distiller = "anthropic"`, it calls Claude Haiku
+through the API instead; authenticate with
+`ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`.
+`distiller = "none"` turns capture off and keeps explicit saves only.
+
+Tokens live in the OS keychain. The rest is in `config.toml` (`fallinbrain status` prints
+its path), which you may edit to route folders to vaults:
+
+```toml
+server = "https://brain.example.com"
+default_vault = "personal"
+vaults = ["personal", "work"]
+distiller = "auto"             # auto | claude-cli | anthropic | none
+denylist = ["internal-host"]    # masked locally before distilling
+
+[[routes]]                      # first match wins
+vault = "work"
+remote = "github.com/acme/*"    # glob over the normalised git remote
+
+[[routes]]
+path = "~/scratch"
+capture = false                 # load context here, never capture
+```
+
+A capture-only token (`vault:<key>:write`) is enough for the hooks to save; loading context
+needs `read` too. Company vaults should keep the `review` policy, so captured notes wait for
+approval before any session sees them.
+
 Configuration comes only from environment variables prefixed with `FALLINBRAIN_`:
 
 | Variable | Default | Meaning |
@@ -129,8 +186,10 @@ src/fallinbrain/
   domain/        plain types: vaults, memories, scopes
   core/          settings, database, tokens, domain errors
   admin_cli.py   fallinbrain-admin: migrate, create-vault, issue-token
+  client/        the fallinbrain CLI: hooks, scrub, distillers, send queue (no server imports)
 tests/
   unit/  api/    fast tests over in-memory fakes
+  client/        client tests, against the in-process API
   integration/   real PostgreSQL, real migrations
 ```
 

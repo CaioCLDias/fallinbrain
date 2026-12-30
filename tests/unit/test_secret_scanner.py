@@ -49,3 +49,17 @@ def test_denylist_matches_whole_words_ignoring_case() -> None:
     assert find_denylisted("Deployed the ACME billing service", ["acme"])
     assert not find_denylisted("Deployed the acmes service", ["acme"])
     assert not find_denylisted("anything", ["  "])
+
+
+def test_redact_masks_values_and_keeps_context() -> None:
+    scanner = RegexSecretScanner()
+    text = f"{fake_secrets.PASSWORD_ASSIGNMENT} then {fake_secrets.URL_WITH_PASSWORD} ok"
+
+    redacted, findings = scanner.redact(text)
+
+    assert redacted == (
+        "password = [REDACTED:credential_assignment] then "
+        "postgres://app:[REDACTED:url_with_password]@db.internal:5432/app ok"
+    )
+    assert {finding.rule for finding in findings} == {"credential_assignment", "url_with_password"}
+    assert scanner.redact("password = <your-password>") == ("password = <your-password>", [])

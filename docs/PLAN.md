@@ -65,8 +65,10 @@ mypy strict.
 
 **Client:** the `fallinbrain` CLI (Python, installed with `uv tool install` / `pipx`). It installs
 the hooks, holds the per-vault tokens in the OS keychain and does the local scrub and distill.
-In hub mode it keeps an **offline queue**: captures made while the server is unreachable are
-stored locally (already scrubbed and distilled) and sent when it is back.
+The base package is the client only; the server is the `server` extra. Capture hooks only
+write to an on-disk queue and start a detached worker, so a slow distiller never delays a
+session. The same queue is the **offline queue**: memories distilled while the server is
+unreachable wait locally (already scrubbed) and are sent when it is back.
 
 **Local mode:** the same services behind a stdio MCP server, with a SQLite repository
 (FTS5 + vectors) instead of Postgres. No REST API, no OAuth; vault separation is still
@@ -162,7 +164,7 @@ The docs must say so; the default policy for non-personal vaults is `review`.
 | 2. MCP | Streamable HTTP MCP endpoint with the tools above, PAT header auth | Claude Code (`claude mcp add --transport http`) reads and writes a vault |
 | 3. Organic client | `fallinbrain` CLI: setup, keychain tokens, project detection, `SessionStart` context, `PreCompact`/`SessionEnd` capture with local scrub + distill | A normal session loads context and leaves new memories without being asked |
 | 4. Smarter memory | pgvector + local embeddings, hybrid search, dedupe/supersede, review queue | Duplicates merged; company vault captures wait for review |
-| 5. Go live | OAuth 2.1 for claude.ai connectors, deploy `brain.ccldias.com`, offline queue in the client | Same brain used from Claude Code (two accounts), Codex/Gemini CLI and claude.ai |
+| 5. Go live | OAuth 2.1 for claude.ai connectors, deploy `brain.ccldias.com` (the offline queue shipped with phase 3) | Same brain used from Claude Code (two accounts), Codex/Gemini CLI and claude.ai |
 | 6. Own it | Small web UI (browse, edit, review, forget), Markdown/Obsidian export, encrypted off-VPS backups | Everything visible and recoverable without SQL |
 | 7. Importers | `fallinbrain import` for Markdown folders and Excel/CSV, distilled through the same scrub and gate | A folder of notes and a spreadsheet become searchable memories, no raw files stored |
 | 8. Local mode | SQLite repository, stdio MCP server, `uvx fallinbrain` setup with no server | Someone uses it daily with no hosting at all |

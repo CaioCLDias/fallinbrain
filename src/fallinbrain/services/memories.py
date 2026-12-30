@@ -21,6 +21,7 @@ from fallinbrain.domain.memory import (
     MemorySource,
     MemoryStatus,
     Vault,
+    normalise_git_remote,
 )
 from fallinbrain.services.ports import (
     AuditTrail,
@@ -83,9 +84,15 @@ class MemoryService:
         content: MemoryContent,
         source: MemorySource,
         project_key: str | None = None,
+        git_remote: str | None = None,
     ) -> Memory:
+        """Save a memory. Without ``project_key`` the project is looked up by ``git_remote``;
+        an unknown remote saves the memory at vault level instead of failing."""
         vault = self._access.resolve(principal, vault_key, VaultAction.WRITE)
-        project_id = self._project_id(vault, project_key)
+        if project_key is None and git_remote:
+            project_id = self._project_id_by_remote(vault, git_remote)
+        else:
+            project_id = self._project_id(vault, project_key)
         self._gate(principal, vault, content)
         status = (
             MemoryStatus.PENDING_REVIEW
@@ -194,6 +201,10 @@ class MemoryService:
         if project is None:
             raise NotFoundError(f"Project '{project_key}' not found in vault '{vault.key}'.")
         return project.id
+
+    def _project_id_by_remote(self, vault: Vault, git_remote: str) -> int | None:
+        projects = self._deps.projects.find_by_remote([vault.id], normalise_git_remote(git_remote))
+        return projects[0].id if projects else None
 
     def _gate(self, principal: Principal, vault: Vault, content: MemoryContent) -> None:
         """Reject (never mask) content with secrets or denylisted terms."""

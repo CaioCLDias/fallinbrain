@@ -38,6 +38,7 @@ def save_memory(
         MemoryContent(body.kind, body.title, body.body, tuple(body.tags)),
         MemorySource(body.source.client, body.source.session_hash, body.source.captured_at),
         project_key=body.project,
+        git_remote=body.git_remote,
     )
     return _out([memory], vault_key, principal, vaults)[0]
 
