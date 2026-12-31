@@ -130,23 +130,43 @@ class QueueWorker:
     client_factory: ClientFactory = BrainClient
 
     def run(self) -> QueueStats:
+        """Work the queue until no job is left that this run has not tried.
+
+        Hooks that enqueue while a worker holds the lock only find it busy and exit, so the
+        worker keeps draining new jobs, and checks once more after releasing the lock.
+        """
         stats = QueueStats()
-        with worker_lock(self.paths) as acquired:
-            if not acquired:
+        seen: set[Path] = set()
+        server_up = True
+        while True:
+            with worker_lock(self.paths) as acquired:
+                if not acquired:
+                    return stats
+                server_up = self._drain(seen, stats, server_up)
+                stats.waiting = len(pending_jobs(self.paths))
+            if not any(job.path not in seen for job in pending_jobs(self.paths)):
                 return stats
+
+    def _drain(self, seen: set[Path], stats: QueueStats, server_up: bool) -> bool:
+        """Try every job not yet seen, distills first, until none is new. Returns server state."""
+        while True:
+            fresh = [job for job in pending_jobs(self.paths) if job.path not in seen]
+            if not fresh:
+                return server_up
             now = datetime.now(UTC)
-            for job in pending_jobs(self.paths):
+            for job in fresh:
                 if job.expired(now):
+                    seen.add(job.path)
                     stats.dropped += 1
                     job.path.unlink(missing_ok=True)
                 elif job.stage == "distill":
+                    seen.add(job.path)
                     self._distill(job, stats)
-            server_up = True
             for job in pending_jobs(self.paths):
-                if job.stage == "send" and server_up:
-                    server_up = self._send(job, stats)
-            stats.waiting = len(pending_jobs(self.paths))
-        return stats
+                if job.stage == "send" and job.path not in seen:
+                    seen.add(job.path)
+                    if server_up:
+                        server_up = self._send(job, stats)
 
     def _distill(self, job: Job, stats: QueueStats) -> None:
         try:

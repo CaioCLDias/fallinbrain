@@ -219,6 +219,41 @@ def test_distill_failures_retry_then_drop(
     assert pending_jobs(deps.paths) == []
 
 
+def test_worker_drains_jobs_queued_while_it_runs(
+    deps: HookDeps,
+    tokens: MemoryTokenStore,
+    store: FakeStore,
+    client_factory: ClientFactory,
+    auth: TokenFactory,
+    tmp_path: Path,
+) -> None:
+    tokens.set(SERVER, "personal", _token(auth, "vault:personal:write"))
+    capture(_payload(tmp_path), deps)
+    late = Candidate("fact", "Late capture", "Queued while the worker was busy.")
+
+    class EnqueueingDistiller(FakeDistiller):
+        """Simulates a hook that captures another session during the first distill."""
+
+        def distill(self, conversation: str) -> list[Candidate]:
+            if not self.seen:
+                enqueue(
+                    deps.paths,
+                    {
+                        "stage": "distill",
+                        "vault": "personal",
+                        "source": {"client": "claude-code"},
+                        "conversation": "a later session",
+                    },
+                )
+            return super().distill(conversation)
+
+    stats = _worker(deps, EnqueueingDistiller([DECISION], [late]), client_factory).run()
+
+    assert (stats.distilled, stats.sent, stats.waiting) == (2, 2, 0)
+    titles = {m.content.title for m in store.memories.rows.values() if m.content}
+    assert titles == {DECISION.title, late.title}
+
+
 def test_expired_and_broken_jobs_are_removed(deps: HookDeps, client_factory: ClientFactory) -> None:
     enqueue(
         deps.paths,
