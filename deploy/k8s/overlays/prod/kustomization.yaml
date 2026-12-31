@@ -25,4 +25,4 @@ patches:
 # The release workflow updates this tag; Argo CD deploys whatever is committed here.
 images:
   - name: ghcr.io/caiocldias/fallinbrain
-    newTag: v0.1.3 # release-tag
+    newTag: v0.1.4 # release-tag
