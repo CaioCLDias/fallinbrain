@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from fallinbrain.client import hooks, importer, install
+from fallinbrain.client import hooks, importer, install, updates
 from fallinbrain.client.api import BrainClient, RejectedError, ServerUnavailableError
 from fallinbrain.client.config import (
     ClientConfig,
@@ -41,6 +41,9 @@ class App:
     client_factory: Callable[..., BrainClient] = BrainClient
     out: Callable[[str], None] = print
     ask: Callable[[str], str] = input
+    installed: Callable[[], updates.Installed | None] = updates.installed
+    server_version: Callable[[str], str | None] = updates.fetch_server_version
+    upgrader: Callable[[list[str]], updates.Outcome] = updates.run_upgrade
 
     def config(self) -> ClientConfig:
         return load_config(self.paths)
@@ -104,6 +107,7 @@ def cmd_status(app: App, args: argparse.Namespace) -> int:
     config = app.config()
     app.out(f"config: {app.paths.config_file}")
     app.out(f"server: {config.server or '(not set)'}")
+    app.out(f"client: {_client_line(app, config.server)}")
     for vault in config.vaults:
         has_token = bool(config.server and app.tokens.get(config.server, vault))
         mark = " (default)" if vault == config.default_vault else ""
@@ -124,6 +128,51 @@ def cmd_status(app: App, args: argparse.Namespace) -> int:
     sends = sum(1 for job in jobs if job.stage == "send")
     app.out(f"queue: {len(jobs) - sends} to distill, {sends} to send")
     return 0
+
+
+def _client_line(app: App, server: str | None) -> str:
+    record = app.installed()
+    if record is None:
+        return "development checkout"
+    latest = updates.latest_version(app.paths, server, app.server_version) if server else None
+    target = updates.newer(record, latest)
+    if target is None:
+        return record.label
+    return f"{record.label} ({updates.tag(target)} available: run fallinbrain upgrade)"
+
+
+def cmd_upgrade(app: App, args: argparse.Namespace) -> int:
+    record = app.installed()
+    if record is None:
+        app.out("This fallinbrain was not installed from a git tag with uv (a development")
+        app.out("checkout?). Upgrade it the way it was installed.")
+        return 1
+    latest = args.version or app.server_version(app.config().require_server())
+    target = updates.parse_version(latest)
+    if target is None:
+        app.out("Could not read the server's version. Pass --version X.Y.Z.")
+        return 1
+    current = record.version
+    if current == target:
+        app.out(f"Up to date: {record.label}.")
+        return 0
+    if current and target < current and not args.version:
+        app.out(f"The server runs {updates.tag(target)}, older than this client ({record.label}).")
+        return 0
+    command = updates.install_command(record, target, updates.installed_extras())
+    if args.check:
+        app.out(f"{updates.tag(target)} is available (installed: {record.label}).")
+        app.out("Run: fallinbrain upgrade")
+        return 0
+    shown = updates.display(command)
+    app.out(f"Upgrading {record.label} -> {updates.tag(target)}: {shown}")
+    code, message = {
+        updates.Outcome.DONE: (0, f"Upgraded to {updates.tag(target)}. New sessions use it."),
+        updates.Outcome.STARTED: (0, "A new window finishes once fallinbrain exits; see it."),
+        updates.Outcome.FAILED: (1, f"The upgrade failed. Run it yourself: {shown}"),
+    }[app.upgrader(command)]
+    app.out(message)
+    return code
 
 
 def cmd_context(app: App, args: argparse.Namespace) -> int:
@@ -299,7 +348,14 @@ def cmd_hook(app: App, args: argparse.Namespace) -> int:
     """Run one hook. Always exits 0: a broken hook must never block the assistant."""
     try:
         payload: Any = json.loads(sys.stdin.read() or "{}")
-        deps = hooks.HookDeps(app.config(), app.paths, app.tokens, app.client_factory)
+        config = app.config()
+        deps = hooks.HookDeps(
+            config,
+            app.paths,
+            app.tokens,
+            app.client_factory,
+            update_notice=lambda: _update_notice(app, config.server),
+        )
         if args.action == "session-start":
             output = hooks.session_start(payload, deps)
             if output:
@@ -309,6 +365,15 @@ def cmd_hook(app: App, args: argparse.Namespace) -> int:
     except Exception:  # logged, never raised into the assistant
         log.exception("hook %s failed", args.action)
     return 0
+
+
+def _update_notice(app: App, server: str | None) -> str | None:
+    if not server:
+        return None
+    record = app.installed()
+    if record is None:
+        return None
+    return updates.notice(record, updates.latest_version(app.paths, server, app.server_version))
 
 
 def cmd_install_hooks(app: App, args: argparse.Namespace) -> int:
@@ -325,8 +390,38 @@ def cmd_uninstall_hooks(app: App, args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_project_and_import(
+    sub: "argparse._SubParsersAction[argparse.ArgumentParser]",
+) -> None:
+    project = sub.add_parser("project", help="list or create a vault's projects")
+    project_sub = project.add_subparsers(dest="project_command", required=True)
+    add = project_sub.add_parser("add", help="create the project for the repository here")
+    add.add_argument("--cwd", default=".")
+    add.add_argument("--vault", help="default: the vault this folder routes to")
+    add.add_argument("--key", help="default: the repository name")
+    add.add_argument("--name", help="default: the repository name")
+    add.set_defaults(handler=cmd_project_add)
+    listing = project_sub.add_parser("list", help="list the projects of a vault")
+    listing.add_argument("--cwd", default=".")
+    listing.add_argument("--vault", help="default: the vault this folder routes to")
+    listing.set_defaults(handler=cmd_project_list)
+
+    imports = sub.add_parser(
+        "import", help="capture past Claude Code sessions (dry run unless --send)"
+    )
+    imports.add_argument("--projects", help="transcripts folder (default ~/.claude/projects)")
+    imports.add_argument("--filter", default="*", help="glob over the session folder names")
+    imports.add_argument("--limit", type=int, default=0, help="only the N most recent sessions")
+    imports.add_argument("--send", action="store_true", help="queue them (default: dry run)")
+    imports.add_argument("--no-flush", action="store_true", help="queue only; flush later")
+    imports.set_defaults(handler=cmd_import)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fallinbrain", description=__doc__)
+    parser.add_argument(
+        "--version", action="version", version=f"fallinbrain {updates.describe_installed()}"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     login = sub.add_parser("login", help="store a vault token in the OS keychain")
@@ -357,28 +452,12 @@ def build_parser() -> argparse.ArgumentParser:
     flush.add_argument("--quiet", action="store_true")
     flush.set_defaults(handler=cmd_flush)
 
-    project = sub.add_parser("project", help="list or create a vault's projects")
-    project_sub = project.add_subparsers(dest="project_command", required=True)
-    add = project_sub.add_parser("add", help="create the project for the repository here")
-    add.add_argument("--cwd", default=".")
-    add.add_argument("--vault", help="default: the vault this folder routes to")
-    add.add_argument("--key", help="default: the repository name")
-    add.add_argument("--name", help="default: the repository name")
-    add.set_defaults(handler=cmd_project_add)
-    listing = project_sub.add_parser("list", help="list the projects of a vault")
-    listing.add_argument("--cwd", default=".")
-    listing.add_argument("--vault", help="default: the vault this folder routes to")
-    listing.set_defaults(handler=cmd_project_list)
+    _add_project_and_import(sub)
 
-    imports = sub.add_parser(
-        "import", help="capture past Claude Code sessions (dry run unless --send)"
-    )
-    imports.add_argument("--projects", help="transcripts folder (default ~/.claude/projects)")
-    imports.add_argument("--filter", default="*", help="glob over the session folder names")
-    imports.add_argument("--limit", type=int, default=0, help="only the N most recent sessions")
-    imports.add_argument("--send", action="store_true", help="queue them (default: dry run)")
-    imports.add_argument("--no-flush", action="store_true", help="queue only; flush later")
-    imports.set_defaults(handler=cmd_import)
+    upgrade = sub.add_parser("upgrade", help="install the release the server runs")
+    upgrade.add_argument("--check", action="store_true", help="only say whether one is out")
+    upgrade.add_argument("--version", help="install this release instead (X.Y.Z)")
+    upgrade.set_defaults(handler=cmd_upgrade)
 
     hook = sub.add_parser("hook", help="run a Claude Code hook (reads its JSON on stdin)")
     hook.add_argument("action", choices=["session-start", "capture"])

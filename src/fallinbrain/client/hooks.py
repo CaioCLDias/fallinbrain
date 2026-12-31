@@ -55,6 +55,8 @@ class HookDeps:
     client_factory: Callable[..., BrainClient] = BrainClient
     spawn_worker: Callable[[], None] | None = None
     detect_remote: Callable[[Path], str | None] = detect_git_remote
+    update_notice: Callable[[], str | None] | None = None
+    """A line telling the user a newer client is out (shown to them, not to the model)."""
 
     def target(self, payload: dict[str, Any]) -> Target:
         cwd = Path(str(payload.get("cwd") or Path.cwd()))
@@ -68,6 +70,24 @@ def session_start(payload: dict[str, Any], deps: HookDeps) -> dict[str, Any] | N
     """Return the hook output that injects the briefing, or ``None`` to add nothing."""
     if hooks_disabled():
         return None
+    output = _briefing(payload, deps)
+    message = _update_notice(deps)
+    if message:
+        output = {**(output or {}), "systemMessage": message}
+    return output
+
+
+def _update_notice(deps: HookDeps) -> str | None:
+    if deps.update_notice is None:
+        return None
+    try:
+        return deps.update_notice()
+    except Exception:  # an update check never costs the user their briefing
+        log.exception("session-start: update check failed")
+        return None
+
+
+def _briefing(payload: dict[str, Any], deps: HookDeps) -> dict[str, Any] | None:
     if pending_jobs(deps.paths):
         deps.start_worker()  # resend anything captured while the server was down
     target = deps.target(payload)

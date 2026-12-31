@@ -132,7 +132,16 @@ uv tool install fallinbrain                       # on each machine
 fallinbrain login --server https://brain.example.com --vault personal   # prompts for the token
 fallinbrain install-hooks                         # adds three hooks to ~/.claude/settings.json
 fallinbrain status                                # routing, distiller and queue for this folder
+fallinbrain upgrade                               # install the release the server runs
 ```
+
+The client follows its server: once a day, at session start, it reads the server's version
+from `/healthz` and, when it is newer than the installed tag, Claude Code shows the user a
+notice to run `fallinbrain upgrade`. The command reinstalls the client from the same git
+repository at that tag, keeping its extras (`--check` only reports, `--version X.Y.Z` picks
+another release). On Windows a program cannot be replaced while it runs, so the upgrade
+finishes in a new window that waits until no fallinbrain process is left, and changes nothing
+if one is still running. `fallinbrain --version` prints the installed release.
 
 What the hooks do:
 

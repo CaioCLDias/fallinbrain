@@ -103,6 +103,8 @@ owner's explicit OK.
 3. The workflow commits the tag to the overlay; Argo CD runs the migration, rolls the API and
    runs the smoke test. The workflow waits until `/readyz` reports the version, and commits
    the previous tag back if it does not within 15 minutes.
+4. Clients: run `fallinbrain upgrade` on each machine. Claude Code shows a notice at session
+   start within a day of the release.
 
 ## Rollback
 
