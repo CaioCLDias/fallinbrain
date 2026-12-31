@@ -83,9 +83,15 @@ owner's explicit OK.
 
 ### 4. Connect the assistants
 
-- **Claude Code** (each account and machine): `fallinbrain login --server https://brain.ccldias.com --vault personal`,
-  then `fallinbrain install-hooks`; for the MCP tools,
-  `claude mcp add --transport http fallinbrain https://brain.ccldias.com/mcp --header "Authorization: Bearer <token>"`.
+- **Claude Code** (each account and machine): `fallinbrain login --server https://brain.ccldias.com --vault personal`
+  (one token per machine may serve several vaults: log in once per vault). For the MCP tools,
+  `claude mcp add --transport http --scope user fallinbrain https://brain.ccldias.com/mcp`, then
+  `/mcp` in Claude Code to authenticate (OAuth; tick only that profile's vaults). With several
+  Claude profiles, repeat it with each profile's `CLAUDE_CONFIG_DIR`.
+- **Past sessions and projects:** `fallinbrain project add` in each repository, then
+  `fallinbrain import` (dry run), a one-session pilot with `--send --limit 1`, review, and
+  `fallinbrain import --send` (`--projects <dir>/projects` for another profile). Finish with
+  `fallinbrain install-hooks` (`--settings <dir>/settings.json` per profile).
 - **claude.ai** (web, desktop, mobile): Settings → Connectors → Add custom connector →
   `https://brain.ccldias.com/mcp`. Paste a personal token on the consent page and tick the vaults.
 - **Codex CLI, Gemini CLI, others:** the MCP URL with an `Authorization: Bearer` header.

@@ -73,6 +73,17 @@ class BrainClient:
         result: list[dict[str, Any]] = self._request("GET", "/v1/vaults")
         return result
 
+    def list_projects(self, vault: str) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = self._request("GET", f"/v1/vaults/{vault}/projects")
+        return result
+
+    def create_project(
+        self, vault: str, key: str, name: str, git_remotes: list[str]
+    ) -> dict[str, Any]:
+        body = {"key": key, "name": name, "git_remotes": git_remotes}
+        result: dict[str, Any] = self._request("POST", f"/v1/vaults/{vault}/projects", json=body)
+        return result
+
     def context(
         self, vault: str, git_remote: str | None, max_chars: int, role: str | None = None
     ) -> tuple[str, int]:

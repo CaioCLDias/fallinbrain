@@ -66,6 +66,7 @@ async def test_lists_the_memory_tools(mcp_client: ClientFactory) -> None:
     assert set(tools) == {
         "list_vaults",
         "list_projects",
+        "create_project",
         "get_context",
         "search_memory",
         "save_memory",
@@ -128,6 +129,38 @@ async def test_save_then_search_and_get_context(
     assert nothing == "No memories found."
     memory = next(iter(store.memories.rows.values()))
     assert memory.source.client  # the MCP client's own name, or "mcp"
+
+
+@pytest.mark.anyio
+async def test_create_project(mcp_client: ClientFactory, store: FakeStore) -> None:
+    async with mcp_client(*READ_WRITE) as writer:
+        created, created_error = await call(
+            writer,
+            "create_project",
+            vault="personal",
+            key="brain",
+            name="Brain",
+            git_remotes=["git@github.com:Owner/Brain.git"],
+        )
+        again, again_error = await call(
+            writer, "create_project", vault="personal", key="brain", name="Brain"
+        )
+        bad_key, bad_key_error = await call(
+            writer, "create_project", vault="personal", key="Not A Key", name="X"
+        )
+    async with mcp_client("vault:personal:read") as reader:
+        read_only, read_only_error = await call(
+            reader, "create_project", vault="personal", key="other", name="Other"
+        )
+
+    assert not created_error
+    assert created == "Created:\n- brain (Brain): github.com/owner/brain"
+    assert again_error and "project_exists:" in again
+    assert bad_key_error and "invalid_input:" in bad_key
+    assert read_only_error and "not_found:" in read_only
+    vault = store.vaults.get_by_key("personal")
+    assert vault is not None
+    assert [p.key for p in store.projects.list(vault.id)] == ["brain"]
 
 
 @pytest.mark.anyio

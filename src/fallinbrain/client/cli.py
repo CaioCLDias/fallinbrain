@@ -6,12 +6,14 @@ import getpass
 import json
 import logging
 import logging.handlers
+import re
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from fallinbrain.client import hooks, install
+from fallinbrain.client import hooks, importer, install
 from fallinbrain.client.api import BrainClient, RejectedError, ServerUnavailableError
 from fallinbrain.client.config import (
     ClientConfig,
@@ -21,13 +23,15 @@ from fallinbrain.client.config import (
     load_config,
     save_config,
 )
-from fallinbrain.client.distill import DistillError, choose_distiller
+from fallinbrain.client.distill import HOOKS_ENV, DistillError, choose_distiller
 from fallinbrain.client.queue import QueueWorker, pending_jobs
 from fallinbrain.client.routing import detect_git_remote, resolve
 from fallinbrain.client.tokens import KeyringTokenStore, TokenStore
+from fallinbrain.domain.memory import normalise_git_remote
 
 log = logging.getLogger("fallinbrain.client")
 LOG_BYTES = 1_000_000
+FOLDER_WIDTH = 40
 
 
 @dataclasses.dataclass
@@ -129,7 +133,7 @@ def cmd_context(app: App, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_flush(app: App, args: argparse.Namespace) -> int:
+def _work_queue(app: App, quiet: bool) -> None:
     config = app.config()
     worker = QueueWorker(
         config, app.paths, app.tokens, choose_distiller(config.distiller), app.client_factory
@@ -144,13 +148,112 @@ def cmd_flush(app: App, args: argparse.Namespace) -> int:
         stats.dropped,
         stats.waiting,
     )
-    if not args.quiet:
+    if not quiet:
         reasons = f" ({', '.join(sorted(set(stats.rejections)))})" if stats.rejections else ""
         app.out(
             f"distilled {stats.distilled}, sent {stats.sent}, duplicates {stats.duplicates},"
             f" rejected {stats.rejected}{reasons},"
             f" dropped {stats.dropped}, waiting {stats.waiting}"
         )
+
+
+def cmd_flush(app: App, args: argparse.Namespace) -> int:
+    _work_queue(app, args.quiet)
+    return 0
+
+
+def _client_for(app: App, vault: str) -> BrainClient | None:
+    server = app.config().require_server()
+    token = app.tokens.get(server, vault)
+    if token is None:
+        app.out(f"No token for vault '{vault}'. Run `fallinbrain login --vault {vault}` first.")
+        return None
+    return app.client_factory(server, token)
+
+
+def _vault_here(app: App, args: argparse.Namespace, cwd: Path, remote: str | None) -> str:
+    return str(args.vault) if args.vault else resolve(app.config(), cwd, remote).vault
+
+
+def project_key(remote: str) -> str:
+    """A project key from a remote's repository name: lowercase letters, digits, hyphens."""
+    name = normalise_git_remote(remote).rsplit("/", 1)[-1]
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:63]
+
+
+def cmd_project_add(app: App, args: argparse.Namespace) -> int:
+    """Create the project for the repository here, identified by its git remote."""
+    cwd = Path(args.cwd).resolve()
+    remote = detect_git_remote(cwd)
+    if remote is None and not args.key:
+        app.out("No git remote here: pass --key (and --name) to create a project without one.")
+        return 1
+    key = args.key or project_key(str(remote))
+    name = args.name or (normalise_git_remote(remote).rsplit("/", 1)[-1] if remote else key)
+    vault = _vault_here(app, args, cwd, remote)
+    client = _client_for(app, vault)
+    if client is None:
+        return 1
+    with client:
+        project = client.create_project(vault, key, name, [remote] if remote else [])
+    remotes = ", ".join(project["git_remotes"]) or "no remote"
+    app.out(f"Project '{project['key']}' created in vault '{vault}' ({remotes}).")
+    return 0
+
+
+def cmd_project_list(app: App, args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd).resolve()
+    vault = _vault_here(app, args, cwd, detect_git_remote(cwd))
+    client = _client_for(app, vault)
+    if client is None:
+        return 1
+    with client:
+        projects = client.list_projects(vault)
+    app.out(f"{len(projects)} project(s) in vault '{vault}'.")
+    for project in projects:
+        remotes = ", ".join(project["git_remotes"])
+        app.out(f"- {project['key']} ({project['name']})" + (f": {remotes}" if remotes else ""))
+    return 0
+
+
+def _plan_line(plan: importer.SessionPlan) -> str:
+    vault = plan.target.vault if plan.target else "?"
+    where = f"skip: {plan.skip}" if plan.skip else f"vault {vault}"
+    seen = "  (seen before: only new lines)" if plan.seen and not plan.skip else ""
+    name = plan.project_dir
+    folder = name if len(name) <= FOLDER_WIDTH else "..." + name[3 - FOLDER_WIDTH :]
+    return f"{folder:{FOLDER_WIDTH}} {plan.session_id[:8]} {plan.size // 1024:7} KB  {where}{seen}"
+
+
+def cmd_import(app: App, args: argparse.Namespace) -> int:
+    """Plan, and with --send queue, past sessions exactly as the capture hook would."""
+    config = app.config()
+    projects_dir = Path(args.projects).expanduser() if args.projects else None
+    projects_dir = projects_dir or importer.default_projects_dir()
+    found = importer.transcripts(projects_dir, args.filter, args.limit)
+    if not found:
+        app.out(f"No sessions found in {projects_dir} (filter '{args.filter}').")
+        return 1
+    plans = [importer.plan_session(t, config, app.paths, detect_git_remote) for t in found]
+    for plan in plans:
+        app.out(_plan_line(plan))
+    vaults = Counter(plan.target.vault for plan in plans if plan.target and not plan.skip)
+    skipped = sum(1 for plan in plans if plan.skip)
+    summary = ", ".join(f"{vault} {count}" for vault, count in sorted(vaults.items())) or "none"
+    app.out(f"\n{len(plans)} session(s) in {projects_dir}: {summary}; skipped {skipped}.")
+    if not args.send:
+        app.out("Dry run: nothing queued. Check the vaults above, then add --send.")
+        return 0
+    if hooks.hooks_disabled():
+        app.out(f"{HOOKS_ENV} is off in this shell: nothing can be captured.")
+        return 1
+    deps = hooks.HookDeps(config, app.paths, app.tokens, app.client_factory, lambda: None)
+    queued = sum(importer.import_session(plan, deps) for plan in plans)
+    app.out(f"Queued {queued} chunk(s) for distilling.")
+    if args.no_flush:
+        app.out("Run `fallinbrain flush` to distill and send them.")
+        return 0
+    _work_queue(app, quiet=False)
     return 0
 
 
@@ -253,6 +356,29 @@ def build_parser() -> argparse.ArgumentParser:
     flush = sub.add_parser("flush", help="distill and send queued captures now")
     flush.add_argument("--quiet", action="store_true")
     flush.set_defaults(handler=cmd_flush)
+
+    project = sub.add_parser("project", help="list or create a vault's projects")
+    project_sub = project.add_subparsers(dest="project_command", required=True)
+    add = project_sub.add_parser("add", help="create the project for the repository here")
+    add.add_argument("--cwd", default=".")
+    add.add_argument("--vault", help="default: the vault this folder routes to")
+    add.add_argument("--key", help="default: the repository name")
+    add.add_argument("--name", help="default: the repository name")
+    add.set_defaults(handler=cmd_project_add)
+    listing = project_sub.add_parser("list", help="list the projects of a vault")
+    listing.add_argument("--cwd", default=".")
+    listing.add_argument("--vault", help="default: the vault this folder routes to")
+    listing.set_defaults(handler=cmd_project_list)
+
+    imports = sub.add_parser(
+        "import", help="capture past Claude Code sessions (dry run unless --send)"
+    )
+    imports.add_argument("--projects", help="transcripts folder (default ~/.claude/projects)")
+    imports.add_argument("--filter", default="*", help="glob over the session folder names")
+    imports.add_argument("--limit", type=int, default=0, help="only the N most recent sessions")
+    imports.add_argument("--send", action="store_true", help="queue them (default: dry run)")
+    imports.add_argument("--no-flush", action="store_true", help="queue only; flush later")
+    imports.set_defaults(handler=cmd_import)
 
     hook = sub.add_parser("hook", help="run a Claude Code hook (reads its JSON on stdin)")
     hook.add_argument("action", choices=["session-start", "capture"])

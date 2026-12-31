@@ -86,6 +86,11 @@ def session_start(payload: dict[str, Any], deps: HookDeps) -> dict[str, Any] | N
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
 
 
+def seen_before(paths: Paths, session_id: str) -> bool:
+    """Whether part of this session was already captured (only new lines go next time)."""
+    return _next_line(paths, session_hash(session_id)) > 0
+
+
 def _state_path(paths: Paths, session: str) -> Path:
     return paths.sessions_dir / f"{session}.json"
 

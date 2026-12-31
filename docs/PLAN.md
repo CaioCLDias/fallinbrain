@@ -143,6 +143,7 @@ enforced by the services.
 | `save_memory(...)` | Explicit save (same gate and dedupe as the hooks) |
 | `update_memory(vault, id, ...)` / `forget_memory(vault, id)` | Correct or remove |
 | `list_vaults()` / `list_projects(vault)` | What the token can see |
+| `create_project(vault, key, name, git_remotes?)` | Create a project when the user asks (needs vault write) |
 | `where_is(topic, vault?, system?)` (phase 6) | The sources that answer a topic: system, locator, url and linked memories, so the agent knows which tool to open and where |
 | `link_memories(vault, from_id, to_id, relation)` / `unlink_memories(vault, link_id)` (phase 6) | Connect a task, a decision, a thread and a table, or undo it. Links follow a superseding memory and go when a memory is forgotten |
 

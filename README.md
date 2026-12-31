@@ -117,6 +117,7 @@ reused refresh token revokes it automatically. Clients may only redirect to the 
 | `where_is` | Where to look for something: the sources that match the topic or are linked to memories that do, with their links |
 | `link_memories` / `unlink_memories` | Tie a task, a decision and its sources together, or undo it |
 | `list_vaults` / `list_projects` | What this token can see |
+| `create_project` | Create a project from a repository's remote, so its memories link to it |
 
 Memories come back inside a `<fallinbrain-memories>` block labelled as data, never
 instructions; stored text cannot close or fake that wrapper.
@@ -169,6 +170,30 @@ remote = "github.com/acme/*"    # glob over the normalised git remote
 path = "~/scratch"
 capture = false                 # load context here, never capture
 ```
+
+Memories link to a project through the repository's git remote, so create the project
+once per repository (otherwise its memories apply to the whole vault):
+
+```sh
+fallinbrain project add          # in the repository: key and name from its remote, vault from routing
+fallinbrain project list
+```
+
+### Importing past sessions
+
+`fallinbrain import` sends sessions recorded before the hooks existed through the same path
+as a live capture (routing, local masking, distilling). It is a dry run unless `--send`:
+
+```sh
+fallinbrain import                            # list every session, the vault it routes to, or why it is skipped
+fallinbrain import --send --filter "*api*" --limit 1   # pilot: one session, then distill and send
+fallinbrain import --send                     # the rest; sessions already captured only send new lines
+fallinbrain import --projects ~/.claude-work/projects  # another Claude profile (default honours CLAUDE_CONFIG_DIR)
+```
+
+Sessions whose folder no longer exists are skipped: without it the git remote is unknown
+and routing could choose the wrong vault. Review vaults keep the results pending until
+`fallinbrain review`.
 
 `FALLINBRAIN_ROLE=<role>` in an agent's environment makes SessionStart load that role's
 playbook first (see the source map section).
